@@ -9004,6 +9004,39 @@
         var on = false;
         try { on = localStorage.getItem(KEY) === '1'; } catch (e) { }
 
+        /* ★ v3.10.6：这条守卫从 v2.8.0 起就是**空的**。
+           原来只匹配 `count_openai_tokens_batch`，但酒馆前端真实发的是
+           POST /api/tokenizers/openai/count（batch 放在 body 里），
+           URL 里根本没有那个串 → 从来没拦到过一次。
+           实测证据（2026-11-29 探针数据）：一次交互里
+           「OpenAI token count batch failed / status 500 / using guesstimate
+           fallback」连着刷了 15+ 次 —— 后端这个接口一直 500，
+           请求全废，酒馆最后还是用估算值，等于白跑一趟 + 刷一堆错误。
+           现在按真实路径拦，并在本地直接返回估算。
+           ★ 形状：同时给 count / counts 两个字段，
+             哪种读法都能拿到数；真要是不认识这个形状，
+             酒馆也会照旧走它的估算兜底 —— 最坏等于没拦，绝不会更差。 */
+        function guess(s) {
+            return Math.max(1, Math.ceil(String(s == null ? '' : s).length / 3.5));
+        }
+        function localCountResponse(bodyText) {
+            var payload = {};
+            try { payload = JSON.parse(bodyText || '{}'); } catch (e) { }
+            var out;
+            if (Array.isArray(payload.batch)) {
+                out = { counts: payload.batch.map(guess), count: guess(payload.batch[0]) };
+            } else if (Array.isArray(payload.value)) {
+                out = { counts: payload.value.map(guess), count: guess(payload.value[0]) };
+            } else {
+                var n = guess(payload.value);
+                out = { count: n, counts: [n] };
+            }
+            return new Response(JSON.stringify(out), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' }
+            });
+        }
+
         var _fetch = window.fetch;
         window.fetch = function (input, init) {
             try {
@@ -9012,12 +9045,20 @@
                     try {
                         url = typeof input === 'string' ? input : ((input && input.url) || '');
                     } catch (e) { }
-                    if (url.indexOf('count_openai_tokens_batch') >= 0) {
-                        /* 本地直接回一个空结果，不发出去 */
-                        return Promise.resolve(new Response('[]', {
-                            status: 200,
-                            headers: { 'Content-Type': 'application/json' }
-                        }));
+                    if (url.indexOf('/api/tokenizers/openai/count') >= 0
+                        || url.indexOf('count_openai_tokens_batch') >= 0) {
+                        var body = '';
+                        try { body = (init && init.body) || ''; } catch (e) { }
+                        if (!body && input && typeof input.clone === 'function') {
+                            /* 极少见：body 挂在 Request 上。不读原始流，读克隆体 */
+                            try {
+                                var c = input.clone();
+                                return c.text().then(localCountResponse, function () {
+                                    return localCountResponse('');
+                                });
+                            } catch (e) { }
+                        }
+                        return Promise.resolve(localCountResponse(body));
                     }
                 }
             } catch (e) { }
