@@ -8466,15 +8466,14 @@
         tWrap.innerHTML = tags.slice(0, 12).map(function (t) { return '<span>' + mfEsc(t) + '</span>'; }).join('');
         tWrap.style.display = tags.length ? '' : 'none';
 
+        /* ★ v3.10.2：纯文字化后 banner 整块 display:none，但浏览器对
+           display:none 的 <img> 依然会下载！原来每点一次卡片就重设一次
+           img.src = 几 MB 的角色卡 PNG + dim 背景图 → 反复下载 →
+           「点一下要等半天才打开」。现在彻底不设：停掉这几 MB 的请求。 */
         var img = el.querySelector('.mfd-banner img');
         var dim = el.querySelector('.mfd-banner .mfd-dim');
-        var big = mfAvatarUrl(ch.avatar);
-        img.onerror = function () {
-            /* 大图 404 时退回缩略图，总比空白好 */
-            if (ctx.getThumbnailUrl) img.src = ctx.getThumbnailUrl('avatar', ch.avatar);
-        };
-        img.src = big;
-        dim.style.backgroundImage = 'url("' + big.replace(/"/g, '%22') + '")';
+        img.removeAttribute('src');
+        dim.style.backgroundImage = '';
 
         /* 进入时先把三口径清成占位，等聊天列表回来再填 */
         ['hot', 'msg', 'rec'].forEach(function (k) {

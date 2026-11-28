@@ -6619,13 +6619,16 @@ button.naw-artist-del:hover{color:var(--naw-accent,#a00)!important}
   padding-top: 34px !important;
   border-top: 1px solid var(--mfd-line, rgba(60,48,30,.10)) !important;
   font-size: 13px !important;
-  line-height: 2.0 !important;
+  line-height: 1.9 !important;
   color: var(--mfd-ink2, #6d6455) !important;
-  text-align: justify;
-  /* 纯文字化后开场白是主内容之一，从 2 行截断放开到完整显示 */
-  display: block !important;
-  -webkit-line-clamp: unset !important;
-  overflow: visible !important;
+  /* ★ v3.10.2：开场白上千字 + text-align:justify 在手机上每行都要算字距，
+     详情页一滑就卡。去掉 justify，并截到 8 行（想看全文进聊天），
+     避免一次性排版整段长文。 */
+  text-align: left !important;
+  display: -webkit-box !important;
+  -webkit-box-orient: vertical !important;
+  -webkit-line-clamp: 8 !important;
+  overflow: hidden !important;
 }
 #mf-detail .mfd-desc[data-mf-greet="1"]::before {
   content: "开场白  01 / " attr(data-mf-greet-total);
@@ -6679,10 +6682,18 @@ button.naw-artist-del:hover{color:var(--naw-accent,#a00)!important}
 /* 1. 容器：3 列网格 → 单列文字行列表。
    ★ 保留 .mf-wall 的存在（JS 靠它判定成功）；只改布局参数。 */
 #rm_print_characters_block.mf-wall {
-  grid-template-columns: minmax(0, 1fr) !important;
-  grid-auto-rows: auto !important;
+  /* ★ v3.10.2：3.10.x 只改了 grid-template-columns，初版残留的
+     grid-auto-flow:dense / align-content:start 还在 —— 单列下 dense 会对
+     每行反复回填空位，手机上 31 行就是持续布局抖动 = 滑动卡。
+     纯文字列表根本不需要 grid，直接换成 flex 竖排，一次算清。 */
+  display: flex !important;
+  flex-direction: column !important;
+  flex-wrap: nowrap !important;
   gap: 8px !important;
   padding: 8px 10px 18px !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  align-content: stretch !important;
 }
 
 /* 2. 格子：一行一个带框的文字卡片。
