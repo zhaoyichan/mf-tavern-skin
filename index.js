@@ -7517,35 +7517,12 @@
                     }
                 }
             }
-            /* ★ v2.7.0：角色墙的「没头像」判定整个并入全局默认图替换器。
-               v2.6.0 这里的判据是「img 有没有 src」——错的：
-               酒馆给没上传头像的卡把**默认图烤进了角色卡 PNG**，
-               src 一直都有（而且是 /thumbnail?file=xxx.png）→ 永远判成「有头像」
-               → 默认图从来没上场。
-               现在改成：按图像字节指纹比对，跟酒馆默认图同图的才换
-               （详见 initDefaultAvatarReplace 附近的说明）。
-               mfSwapDefaultAvatar 是异步的（要先 fetch 拿指纹），
-               这里只是发起一次判定，真正的兜底在全局 MutationObserver + 3s 巡检。 */
-            var av = chars[j].querySelector('.avatar');
-            if (av) {
-                var im = av.querySelector('img');
-                if (im) {
-                    mfSwapDefaultAvatar(im);
-                    /* 头像文件被删 / 404 → 破图 → 也换默认图。
-                       用 data-mf-err 标记，防重复挂监听。 */
-                    if (!im.getAttribute('data-mf-err')) {
-                        im.setAttribute('data-mf-err', '1');
-                        im.addEventListener('error', function (e) {
-                            var t = e.currentTarget;
-                            if (!t || t.getAttribute('data-mf-default-avatar')) return;
-                            var pick = mfRandomDefaultImg();
-                            if (!pick) return;
-                            t.setAttribute('src', pick);
-                            t.setAttribute('data-mf-default-avatar', '1');
-                        });
-                    }
-                }
-            }
+            /* ★ v3.10.1：角色墙已纯文字化，头像整块 display:none。
+               原来这里会对每张卡的 <img> 调 mfSwapDefaultAvatar → fetch 图 +
+               算像素指纹，31 张卡就是 31 次无谓请求，直接导致进墙卡顿、滑动卡。
+               现在整段删掉：角色墙不做任何头像判定（mfSwapDefaultAvatar 入口
+               也已短路 #rm_print_characters_block，双保险）。
+               聊天区 / 角色编辑器头像替换照常工作，不受影响。 */
         }
     }
 
@@ -7925,6 +7902,12 @@
     /* 判定并替换单个 <img>（异步：要先 fetch 拿指纹） */
     function mfSwapDefaultAvatar(img) {
         if (!img || img.tagName !== 'IMG') return false;
+        /* ★ v3.10.1：角色墙纯文字化后头像根本不显示。
+           之前每张卡都会走到这里 fetch 图 + 算像素指纹（31 张卡 = 31 次
+           无谓网络请求），还要每 10 秒全墙巡检一遍 —— 这就是「进角色墙
+           要等半天 / 滑动卡」的真凶。这里一处短路，观察器 / 巡检 /
+           mfMarkWall 三条调用路径全部跳过。聊天区、编辑器头像不受影响。 */
+        if (img.closest && img.closest('#rm_print_characters_block')) return false;
         var src = img.getAttribute('src');
         if (!src) return false;
         if (src.slice(0, 5).toLowerCase() === 'data:') return false;

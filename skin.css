@@ -6681,26 +6681,28 @@ button.naw-artist-del:hover{color:var(--naw-accent,#a00)!important}
 #rm_print_characters_block.mf-wall {
   grid-template-columns: minmax(0, 1fr) !important;
   grid-auto-rows: auto !important;
-  gap: 0 !important;
-  padding: 4px 10px 18px !important;
+  gap: 8px !important;
+  padding: 8px 10px 18px !important;
 }
 
-/* 2. 格子：从「上图下名」的 grid 改成一行文字 flex。
-   高度由内容撑开，不再是固定 152px 大格。 */
+/* 2. 格子：一行一个带框的文字卡片。
+   ★ v3.10.1：3.10.0 把 background/box-shadow/border 全清成 none，
+     变成一堆没框的裸文字行、歪歪扭扭。现在每行恢复成一个规整的框：
+     宣纸白底 + 细边框 + 圆角 + 轻投影，行与行之间 8px 间距，整整齐齐。 */
 #rm_print_characters_block.mf-wall > .character_select {
   display: flex !important;
   flex-direction: row !important;
   align-items: center !important;
   gap: 10px !important;
   height: auto !important;
-  min-height: 0 !important;
-  padding: 10px 12px !important;
+  min-height: 46px !important;
+  padding: 9px 14px !important;
   margin: 0 !important;
   border-radius: 8px !important;
-  background: transparent !important;
-  box-shadow: none !important;
-  border-bottom: 1px solid var(--mf-line, #e7e2d7) !important;
-  overflow: visible !important;
+  background: var(--mf-paper, #fdf9f3) !important;
+  border: 1px solid var(--mf-line, #e7e2d7) !important;
+  box-shadow: 0 1px 2px rgba(90, 74, 48, .05) !important;
+  overflow: hidden !important;
 }
 /* hero / big 大格不再跨行，全部拉回普通一行 */
 #rm_print_characters_block.mf-wall > .character_select.mf-hero,
@@ -6710,11 +6712,13 @@ button.naw-artist-del:hover{color:var(--naw-accent,#a00)!important}
 }
 #rm_print_characters_block.mf-wall > .character_select:hover {
   background: var(--mf-paper2, #f7f1e8) !important;
-  box-shadow: none !important;
+  border-color: var(--mf-wall-accent, #b98a6a) !important;
+  box-shadow: 0 1px 3px rgba(90, 74, 48, .09) !important;
 }
 #rm_print_characters_block.mf-wall > .character_select.mf-on,
 #rm_print_characters_block.mf-wall > .character_select.selected {
   background: var(--mf-wall-accent-soft, #faf0ec) !important;
+  border-color: var(--mf-wall-accent, #9c4a35) !important;
   box-shadow: inset 3px 0 0 var(--mf-wall-accent, #9c4a35) !important;
 }
 
@@ -6727,7 +6731,7 @@ button.naw-artist-del:hover{color:var(--naw-accent,#a00)!important}
   width: 100% !important;
   min-width: 0 !important;
   position: static !important;
-  padding: 0 !important;
+  padding: 0 20px 0 0 !important;   /* 右侧给收藏星标留位 */
   margin: 0 !important;
   background: none !important;
 }
@@ -6754,23 +6758,25 @@ button.naw-artist-del:hover{color:var(--naw-accent,#a00)!important}
   color: var(--mf-wall-accent-deep, #85392a) !important;
 }
 
-/* 6. 开场白首句：用 ch_description 元素承载（原生就在 DOM 里，之前被隐藏），
-   JS 把 first_mes 首句写进 data-mf-greet（见 mfMarkWall），CSS 用 ::after 显示。
-   ★ ch_description 原生被隐藏（display:none），这里放开成单行省略。 */
-#rm_print_characters_block.mf-wall .ch_description {
-  display: block !important;
-  margin-top: 4px !important;
-  font-size: 11.5px !important;
-  line-height: 1.6 !important;
+/* 6. 开场白首句：JS 把 first_mes 首句写进卡片的 data-mf-greet（见 mfMarkWall），
+   ★ v3.10.1 修正：ch_description 原生是 display:none，里面还装着 creator_notes。
+     3.10.0 把它强行 display:block 又用 ::after 塞开场白 → 两坨字叠一行、格式错乱。
+     现在恢复隐藏，开场白改由 .character_name_block 的 ::after 显示（第二行），
+     一个干净的容器，不叠字、不加 DOM 节点。 */
+#rm_print_characters_block.mf-wall .ch_description { display: none !important; }
+#rm_print_characters_block.mf-wall > .character_select[data-mf-greet] .character_name_block::after {
+  content: attr(data-mf-greet);
+  display: block;
+  margin-top: 3px;
+  font-family: var(--mfd-sans, sans-serif) !important;
+  font-size: 11px !important;
+  font-weight: 400 !important;
+  line-height: 1.5 !important;
+  letter-spacing: 0 !important;
   color: var(--mf-ink2, #79746a) !important;
-  white-space: nowrap !important;
-  overflow: hidden !important;
-  text-overflow: ellipsis !important;
-}
-/* JS 有写 data-mf-greet 时，把开场白首句塞进 ch_description 的位置；
-   没写则退回显示原生 creator_notes（ch_description 本身的内容）。 */
-#rm_print_characters_block.mf-wall > .character_select[data-mf-greet] .ch_description::after {
-  content: attr(data-mf-greet) !important;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* 7. 收藏星标：保持在行右侧，不浮动到图上。 */
@@ -6779,15 +6785,21 @@ button.naw-artist-del:hover{color:var(--naw-accent,#a00)!important}
   top: 50% !important;
   right: 12px !important;
   left: auto !important;
-  transform: translateY(-50%) !important;
+  z-index: 2 !important;
+  width: 16px !important;
+  height: 16px !important;
+  padding: 0 !important;
+  margin: 0 !important;
   order: 0 !important;
+  filter: none !important;
+  transform: translateY(-50%) !important;
 }
 
 /* 8. ＋ 新建卡：保持原生按钮，压成一行淡色。 */
 #rm_print_characters_block.mf-wall > .character_select.mf-newcard {
   background: transparent !important;
   box-shadow: none !important;
-  border-bottom: 1px dashed var(--mf-line, #e7e2d7) !important;
+  border: 1px dashed var(--mf-line, #e7e2d7) !important;
 }
 #rm_print_characters_block.mf-wall > .character_select.mf-newcard .ch_name {
   font-family: var(--mfd-sans, sans-serif) !important;
