@@ -6557,3 +6557,251 @@ body.mf-booting #top-bar {
 #naw-tfilter-box .naw-tf-item input{margin:0;cursor:pointer}
 .naw-artist-chip-wrap{display:inline-flex;align-items:center;gap:2px}
 button.naw-artist-del:hover{color:var(--naw-accent,#a00)!important}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   v3.10.0（2026-11-29）· 角色卡纯文字化（详情页 + 角色墙）
+   ───────────────────────────────────────────────────────────────────────────
+   主人原话：「不要弄一个大方块，但是要更加清晰明了」「强调那些书名什么的」。
+   原则：结构一个字节不动，只追加 CSS 覆盖 + 两处 data 属性（见 index.js）。
+   · 详情页：删掉 20vh 大图 banner；角色名当书名（衬线大字 + 朱红 + 《》）；
+     「简介」那格改显示第一条开场白（description 普遍为空，first_mes 才有内容）。
+   · 角色墙：满铺大图网格 → 文字行；名字 + 开场白首句 + 相对时间，收藏打 ★。
+   全部选择器都带原始 id/class 前缀，优先级足够盖住上面 v1~v3.20 的规则。
+   回滚：整段删掉即可，回到原样。
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* ───────────── 一、角色详情页 #mf-detail ───────────── */
+
+/* 1. 删掉封面大图整块（banner + 虚化 + 颗粒 + 渐隐四层一起不显示）。
+   ★ 用 display:none 而不是改高度：mfd-app 是 flex column，banner 是 flex:none，
+   藏掉后正文从顶开始铺，首屏全部让给文字。 */
+#mf-detail .mfd-banner { display: none !important; }
+
+/* 2. 正文区往上收：原 padding-top:16px 是给浮在封面上的 topbar 留的，
+   现在封面没了，topbar 也在文档流外（absolute），这里 padding 正常即可。 */
+#mf-detail .mfd-content { padding-top: 20px !important; }
+
+/* 3. 角色名当「书名」：衬线 + 朱红 + 字距，整页唯一视觉锚点。
+   版本后缀压成小字、降饱和，不跟书名抢。 */
+#mf-detail .mfd-idline h2 {
+  font-family: var(--mfd-serif) !important;
+  font-size: 30px !important;
+  line-height: 1.3 !important;
+  font-weight: 600 !important;
+  letter-spacing: .08em !important;
+  color: var(--mfd-accentD, #a83232) !important;
+}
+#mf-detail .mfd-idline h2 .mfd-name::before { content: "《"; }
+#mf-detail .mfd-idline h2 .mfd-name::after  { content: "》"; }
+#mf-detail .mfd-idline h2 .mfd-ver {
+  font-size: 11px !important;
+  color: var(--mfd-ink3) !important;
+  letter-spacing: .1em !important;
+  opacity: .85;
+}
+
+/* 4. tagline 提为副题：衬线斜体、朱红深一档、紧贴书名。 */
+#mf-detail .mfd-tagline {
+  font-family: var(--mfd-serif) !important;
+  font-style: italic !important;
+  font-size: 14px !important;
+  line-height: 1.7 !important;
+  color: var(--mfd-accentD, #85392a) !important;
+}
+
+/* 5. 「开场白」栏位：.mfd-desc 现在填的是 first_mes（见 index.js）。
+   ★ 用 ::before 画「开场白 01/N」小标题、::after 画「还有 N 条」提示，
+   都是伪元素 —— 不加 DOM 节点，结构零改动。
+   data-mf-greet=1 由 JS 标记，确保旧缓存/异常数据不会误显示「开场白」字样。 */
+#mf-detail .mfd-desc[data-mf-greet="1"] {
+  position: relative;
+  margin-top: 20px !important;
+  padding-top: 34px !important;
+  border-top: 1px solid var(--mfd-line, rgba(60,48,30,.10)) !important;
+  font-size: 13px !important;
+  line-height: 2.0 !important;
+  color: var(--mfd-ink2, #6d6455) !important;
+  text-align: justify;
+  /* 纯文字化后开场白是主内容之一，从 2 行截断放开到完整显示 */
+  display: block !important;
+  -webkit-line-clamp: unset !important;
+  overflow: visible !important;
+}
+#mf-detail .mfd-desc[data-mf-greet="1"]::before {
+  content: "开场白  01 / " attr(data-mf-greet-total);
+  position: absolute;
+  left: 0; top: 10px;
+  font: 600 11px/1 var(--mfd-sans, sans-serif);
+  letter-spacing: .18em;
+  color: var(--mfd-accentD, #a83232);
+}
+#mf-detail .mfd-desc[data-mf-greet="1"]::after {
+  content: "还有 " attr(data-mf-greet-total) " 条开场白 · 进聊天后可切换";
+  display: block;
+  margin-top: 10px;
+  font-size: 11px;
+  color: var(--mfd-ink3, #a2968a);
+}
+
+/* 6. 三口径：去掉三张卡片的方块感，改成细线数值行。
+   .mfd-mtx 从三列 grid 改成单列；.mfd-mx 去底色去边。 */
+#mf-detail .mfd-mtx {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 9px !important;
+}
+#mf-detail .mfd-mx {
+  display: flex !important;
+  align-items: baseline !important;
+  gap: 10px !important;
+  padding: 0 !important;
+  background: none !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+#mf-detail .mfd-mx .mk { width: 64px !important; flex: none !important; font-size: 11px !important; color: var(--mfd-ink3) !important; }
+#mf-detail .mfd-mx .mv { font-size: 14px !important; color: var(--mfd-ink) !important; }
+#mf-detail .mfd-mx .mb {
+  flex: 1 !important;
+  height: 4px !important;
+  border-radius: 2px !important;
+  background: var(--mfd-cardS, #f2ecdf) !important;
+  overflow: hidden !important;
+}
+#mf-detail .mfd-mx .mb i { background: var(--mfd-accentD, #a83232) !important; }
+
+/* 7. 聊天记录段：保持列表形态，仅让选中态书名色统一。 */
+#mf-detail .mfd-seg.on .sn,
+#mf-detail .mfd-seg.on .st b { color: var(--mfd-accentD, #a83232) !important; }
+
+/* ───────────── 二、角色墙 #rm_print_characters_block ───────────── */
+
+/* 1. 容器：3 列网格 → 单列文字行列表。
+   ★ 保留 .mf-wall 的存在（JS 靠它判定成功）；只改布局参数。 */
+#rm_print_characters_block.mf-wall {
+  grid-template-columns: minmax(0, 1fr) !important;
+  grid-auto-rows: auto !important;
+  gap: 0 !important;
+  padding: 4px 10px 18px !important;
+}
+
+/* 2. 格子：从「上图下名」的 grid 改成一行文字 flex。
+   高度由内容撑开，不再是固定 152px 大格。 */
+#rm_print_characters_block.mf-wall > .character_select {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  gap: 10px !important;
+  height: auto !important;
+  min-height: 0 !important;
+  padding: 10px 12px !important;
+  margin: 0 !important;
+  border-radius: 8px !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  border-bottom: 1px solid var(--mf-line, #e7e2d7) !important;
+  overflow: visible !important;
+}
+/* hero / big 大格不再跨行，全部拉回普通一行 */
+#rm_print_characters_block.mf-wall > .character_select.mf-hero,
+#rm_print_characters_block.mf-wall > .character_select.mf-big {
+  grid-column: auto !important;
+  grid-row: auto !important;
+}
+#rm_print_characters_block.mf-wall > .character_select:hover {
+  background: var(--mf-paper2, #f7f1e8) !important;
+  box-shadow: none !important;
+}
+#rm_print_characters_block.mf-wall > .character_select.mf-on,
+#rm_print_characters_block.mf-wall > .character_select.selected {
+  background: var(--mf-wall-accent-soft, #faf0ec) !important;
+  box-shadow: inset 3px 0 0 var(--mf-wall-accent, #9c4a35) !important;
+}
+
+/* 3. 头像：整块不显示（纯文字化核心）。JS 仍会换默认图 src，但不影响布局。 */
+#rm_print_characters_block.mf-wall > .character_select > .avatar { display: none !important; }
+
+/* 4. 文字容器：占满整行，block 布局。 */
+#rm_print_characters_block.mf-wall > .character_select > .character_select_container {
+  display: block !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  position: static !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  background: none !important;
+}
+
+/* 5. 角色名当「书名」：衬线 + 朱红 + 字距。 */
+#rm_print_characters_block.mf-wall .character_name_block { display: block !important; }
+#rm_print_characters_block.mf-wall .ch_name {
+  display: block !important;
+  height: auto !important;
+  line-height: 1.5 !important;
+  padding: 0 !important;
+  font-family: var(--mfd-serif, Georgia, serif) !important;
+  font-size: 16px !important;
+  font-weight: 600 !important;
+  letter-spacing: .05em !important;
+  color: var(--mf-wall-accent-deep, #a83232) !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+}
+#rm_print_characters_block.mf-wall > .character_select:hover .ch_name,
+#rm_print_characters_block.mf-wall > .character_select.mf-on .ch_name,
+#rm_print_characters_block.mf-wall > .character_select.selected .ch_name {
+  color: var(--mf-wall-accent-deep, #85392a) !important;
+}
+
+/* 6. 开场白首句：用 ch_description 元素承载（原生就在 DOM 里，之前被隐藏），
+   JS 把 first_mes 首句写进 data-mf-greet（见 mfMarkWall），CSS 用 ::after 显示。
+   ★ ch_description 原生被隐藏（display:none），这里放开成单行省略。 */
+#rm_print_characters_block.mf-wall .ch_description {
+  display: block !important;
+  margin-top: 4px !important;
+  font-size: 11.5px !important;
+  line-height: 1.6 !important;
+  color: var(--mf-ink2, #79746a) !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+}
+/* JS 有写 data-mf-greet 时，把开场白首句塞进 ch_description 的位置；
+   没写则退回显示原生 creator_notes（ch_description 本身的内容）。 */
+#rm_print_characters_block.mf-wall > .character_select[data-mf-greet] .ch_description::after {
+  content: attr(data-mf-greet) !important;
+}
+
+/* 7. 收藏星标：保持在行右侧，不浮动到图上。 */
+#rm_print_characters_block.mf-wall .ch_fav_icon {
+  position: absolute !important;
+  top: 50% !important;
+  right: 12px !important;
+  left: auto !important;
+  transform: translateY(-50%) !important;
+  order: 0 !important;
+}
+
+/* 8. ＋ 新建卡：保持原生按钮，压成一行淡色。 */
+#rm_print_characters_block.mf-wall > .character_select.mf-newcard {
+  background: transparent !important;
+  box-shadow: none !important;
+  border-bottom: 1px dashed var(--mf-line, #e7e2d7) !important;
+}
+#rm_print_characters_block.mf-wall > .character_select.mf-newcard .ch_name {
+  font-family: var(--mfd-sans, sans-serif) !important;
+  font-size: 13px !important;
+  font-weight: 400 !important;
+  color: var(--mf-ink3, #a99a8c) !important;
+}
+
+/* 9. 非角色块（分组/文件夹/返回）保持整行铺开。 */
+#rm_print_characters_block.mf-wall > .character_group,
+#rm_print_characters_block.mf-wall > .bogus_folder_select,
+#rm_print_characters_block.mf-wall > .text_block,
+#rm_print_characters_block.mf-wall > .empty_block,
+#rm_print_characters_block.mf-wall > .hidden_block,
+#rm_print_characters_block.mf-wall > .back_block {
+  grid-column: 1 / -1 !important;
+}

@@ -7497,9 +7497,26 @@
         }
 
         block.classList.add('mf-wall');
+        var mfWallCtx = mfCtx();
         for (var j = 0; j < chars.length; j++) {
             if (j === MF_WALL_HERO_AT) chars[j].classList.add('mf-hero');
             else if (j === MF_WALL_BIG_AT) chars[j].classList.add('mf-big');
+            /* ★ v3.10.0 纯文字化：把每张卡的开场白首句放到 data 属性上，
+               CSS 用 ::after 显示成文字行摘要。结构零改动，原生事件全保住。
+               data-chid 就是 ctx.characters 的下标（见详情页 mfOpenDetail）。 */
+            var card = chars[j];
+            var chidRaw = card.getAttribute('data-chid');
+            if (chidRaw != null && mfWallCtx && mfWallCtx.characters) {
+                var wc = mfWallCtx.characters[Number(chidRaw)];
+                if (wc) {
+                    var wd = wc.data || {};
+                    var firstGreet = String(wd.first_mes || wc.first_mes || '').trim();
+                    if (firstGreet) {
+                        card.setAttribute('data-mf-greet',
+                            firstGreet.replace(/\r/g, '').replace(/\s+/g, ' ').slice(0, 60));
+                    }
+                }
+            }
             /* ★ v2.7.0：角色墙的「没头像」判定整个并入全局默认图替换器。
                v2.6.0 这里的判据是「img 有没有 src」——错的：
                酒馆给没上传头像的卡把**默认图烤进了角色卡 PNG**，
@@ -8431,7 +8448,15 @@
         nameEl.textContent = ch.name || '(未命名)';
         verEl.textContent = data.character_version ? 'v' + data.character_version : '';
 
-        var desc = String(ch.description || data.description || '').trim();
+        /* ★ v3.10.0 纯文字化：角色卡的 description 普遍是空的（实测用户的卡
+           description='' 而 first_mes 有整段开场白），所以「简介」这格改显示
+           第一条开场白（first_mes）。取数顺序：data.first_mes → ch.first_mes
+           → 旧的 description 兜底（万一某张卡真填了简介）。
+           开场白里的 {{char}}/{{user}} 宏不替换（详情页不是正文）。 */
+        var alts = (data.alternate_greetings && data.alternate_greetings.length)
+            ? data.alternate_greetings : [];
+        var greeting = String(data.first_mes || ch.first_mes || ch.description || data.description || '').trim();
+        var greetingTotal = 1 + alts.length;   // 第一条 + 其余备用
         var tagline = String(data.creator_notes || ch.creatorcomment || '').split(/[\r\n]+/)[0].trim();
         var byline = [];
         if (data.creator) byline.push('by ' + data.creator);
@@ -8445,10 +8470,13 @@
         el.querySelector('.mfd-byline').textContent = byline.join(' · ');
 
         var dEl = el.querySelector('.mfd-desc');
-        /* 简介里常有 {{char}} / {{user}} 宏，这里不做替换（详情页不是正文），
-           只把换行压平，免得三行 clamp 里全是空行。 */
-        dEl.textContent = desc.replace(/\r/g, '').replace(/\n{2,}/g, ' \n');
-        dEl.style.display = desc ? '' : 'none';
+        /* ★ v3.10.0：填第一条开场白，并把「开场白」栏位标记 + 总条数写到 data 上，
+           CSS 据此显示「开场白 01/N」小标题和「还有 N 条 · 进聊天可切换」提示，
+           不新增 DOM 节点（结构零改动，只换皮）。换行压平避免空行。 */
+        dEl.textContent = greeting.replace(/\r/g, '').replace(/\n{2,}/g, ' \n');
+        dEl.dataset.mfGreet = '1';
+        dEl.dataset.mfGreetTotal = String(greetingTotal);
+        dEl.style.display = greeting ? '' : 'none';
 
         var tags = (data.tags && data.tags.length) ? data.tags : (ch.tags || []);
         var tWrap = el.querySelector('.mfd-tags');
@@ -13235,4 +13263,224 @@
     } else {
         waitReady(0);
     }
+})();
+
+/* ═════════════════════════════════════════════════════════════════════════
+   生成期间保活 (GenKA v6.0 · 并入 mf-tavern-skin)  v3.10.0
+   ─────────────────────────────────────────────────────────────────────────
+   来源：主人提供的「生成期间保活.json」(ST script 扩展 GenKA v6.0)。
+   改动：去掉 script 专有的 getScriptId / getVariables / 设置面板 UI，
+   事件改用插件现成的 ctx.eventSource（带旧版 eventOn 全局兜底），
+   配置存 localStorage。做成第三个独立 IIFE 并进本插件，不碰上面两个模块。
+
+   四重保活（只在 AI 生成期间跑，结束立刻全关）：
+     1. 静音 WAV 循环 (volume 0.001) —— 移动端 WebView 只要页面在播音频，
+        系统就不会冻结/挂起它，后台能继续收 AI 流。这是最关键的一招。
+     2. Web Locks 长持锁 —— 阻止页面被回收。
+     3. Worker 心跳 (800ms) —— 检测音频被暂停就立刻重播。
+     4. BroadcastChannel (1.5s) —— 维持活跃。
+   事件：GENERATION_STARTED(非 dry-run) → 启动；
+        GENERATION_STOPPED / GENERATION_ENDED → 停止 + 提示音。
+   pagehide 清理；visibilitychange 回前台补齐全部保活。
+   ═════════════════════════════════════════════════════════════════════════ */
+(function () {
+    'use strict';
+    var LOG = '[mf-ka]', VER = '6.0';
+    console.info(LOG, 'v' + VER + ' (merged)');
+
+    var CFG_KEY = 'mf-ka-cfg';
+    function loadCfg() {
+        var v = {};
+        try { v = JSON.parse(localStorage.getItem(CFG_KEY) || '{}') || {}; } catch (e) {}
+        return {
+            auto: v.auto !== false,
+            audio: v.audio !== false,
+            sndType: v.sndType || 'up',
+            sndVol: (v.sndVol != null) ? v.sndVol : 0.6
+        };
+    }
+    var cfg = loadCfg();
+
+    var on = false;
+    var h = { lockAc: null, wk: null, wkUrl: null, bc: null, bcTm: null, aEl: null };
+    var silentUrl = null;
+
+    // ---- 静音 WAV（本地生成，全零采样）----
+    function makeSilentWav() {
+        var sr = 8000, n = sr, len = 44 + n * 2;
+        var b = new ArrayBuffer(len), dv = new DataView(b);
+        function ws(o, s) { for (var i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); }
+        ws(0, 'RIFF'); dv.setUint32(4, len - 8, true); ws(8, 'WAVE');
+        ws(12, 'fmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true);
+        dv.setUint16(22, 1, true); dv.setUint32(24, sr, true); dv.setUint32(28, sr * 2, true);
+        dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+        ws(36, 'data'); dv.setUint32(40, n * 2, true);
+        return URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
+    }
+
+    function audioOn() {
+        audioOff();
+        if (!cfg.audio) return;
+        try {
+            if (!silentUrl) silentUrl = makeSilentWav();
+            h.aEl = new Audio(silentUrl);
+            h.aEl.loop = true;
+            try { h.aEl.volume = 0.001; } catch (e) {}
+            h.aEl.addEventListener('ended', function () { if (on && h.aEl) h.aEl.play().catch(function () {}); });
+            h.aEl.addEventListener('pause', function () { if (on) setTimeout(function () { if (h.aEl) h.aEl.play().catch(function () {}); }, 500); });
+            h.aEl.setAttribute('playsinline', '');
+            h.aEl.setAttribute('webkit-playsinline', '');
+            var p = h.aEl.play();
+            if (p && p.catch) p.catch(function (e) { console.warn(LOG, 'audio play', e); });
+            console.info(LOG, 'audio on');
+        } catch (e) { console.warn(LOG, 'audio err', e); }
+    }
+    function audioOff() {
+        if (h.aEl) {
+            try { h.aEl.pause(); } catch (e) {}
+            try { h.aEl.removeAttribute('src'); } catch (e) {}
+            try { h.aEl.load(); } catch (e) {}
+            h.aEl = null;
+        }
+    }
+
+    function lockOn() {
+        lockOff();
+        if (!('locks' in navigator)) return;
+        try {
+            h.lockAc = new AbortController();
+            navigator.locks.request('mf-genka-lk', { signal: h.lockAc.signal }, function () {
+                return new Promise(function (r) { h.lockAc.addEventListener('abort', r); });
+            });
+        } catch (e) {}
+    }
+    function lockOff() { if (h.lockAc) { try { h.lockAc.abort(); } catch (e) {} h.lockAc = null; } }
+
+    function wkOn() {
+        wkOff();
+        try {
+            var s = 'setInterval(function(){postMessage(1)},800);';
+            h.wkUrl = URL.createObjectURL(new Blob([s], { type: 'text/javascript' }));
+            h.wk = new Worker(h.wkUrl);
+            h.wk.onmessage = function () {
+                if (on && h.aEl && h.aEl.paused) {
+                    try { var p = h.aEl.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {}
+                }
+            };
+        } catch (e) {}
+    }
+    function wkOff() {
+        if (h.wk) { try { h.wk.terminate(); } catch (e) {} h.wk = null; }
+        if (h.wkUrl) { try { URL.revokeObjectURL(h.wkUrl); } catch (e) {} h.wkUrl = null; }
+    }
+
+    function bcOn() {
+        bcOff();
+        try {
+            if (typeof BroadcastChannel === 'undefined') return;
+            h.bc = new BroadcastChannel('mf-genka-bc');
+            h.bcTm = setInterval(function () { try { h.bc.postMessage(Date.now()); } catch (e) {} }, 1500);
+        } catch (e) {}
+    }
+    function bcOff() {
+        if (h.bcTm) { clearInterval(h.bcTm); h.bcTm = null; }
+        if (h.bc) { try { h.bc.close(); } catch (e) {} h.bc = null; }
+    }
+
+    function engage() {
+        if (on) return;
+        on = true;
+        audioOn(); lockOn(); wkOn(); bcOn();
+        console.info(LOG, 'on');
+    }
+    function disengage() {
+        if (!on) return;
+        on = false;
+        audioOff(); lockOff(); wkOff(); bcOff();
+        console.info(LOG, 'off');
+    }
+
+    // ---- 生成结束提示音（与保活静音 WAV 无关）----
+    function getAC() {
+        var AC = (window.parent && window.parent.AudioContext) || window.AudioContext
+            || (window.parent && window.parent.webkitAudioContext) || window.webkitAudioContext;
+        return AC ? new AC() : null;
+    }
+    function pl(ctx, f, t, dur, vol) {
+        var o = ctx.createOscillator(), g = ctx.createGain();
+        o.frequency.value = f; o.type = 'sine'; o.connect(g); g.connect(ctx.destination);
+        g.gain.setValueAtTime(vol, t);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+        o.start(t); o.stop(t + dur);
+    }
+    function notify() {
+        try {
+            var v = cfg.sndVol, c = getAC();
+            if (!c) return;
+            var t = c.currentTime, ty = cfg.sndType;
+            if (ty === 'ding') { pl(c, 660, t, 0.15, v); pl(c, 880, t + 0.18, 0.2, v); }
+            else if (ty === 'down') { [1047, 784, 659, 523].forEach(function (f, i) { pl(c, f, t + i * 0.08, 0.1, v); }); }
+            else if (ty === 'chime') { pl(c, 880, t, 0.1, v); pl(c, 1109, t + 0.1, 0.1, v); pl(c, 1319, t + 0.2, 0.25, v); }
+            else { [523, 659, 784, 1047].forEach(function (f, i) { pl(c, f, t + i * 0.08, 0.1, v); }); }
+            setTimeout(function () { try { c.close(); } catch (e) {} }, 800);
+        } catch (e) {}
+    }
+
+    // ---- 事件绑定：优先 ctx.eventSource，兜底旧版 eventOn/tavern_events ----
+    var bound = false;
+    function ctxObj() {
+        try { return (window.SillyTavern && window.SillyTavern.getContext) ? window.SillyTavern.getContext() : null; }
+        catch (e) { return null; }
+    }
+    function bindEvt(name, cb) {
+        var ctx = ctxObj();
+        try {
+            var E = ctx && (ctx.eventTypes || ctx.event_types);
+            if (ctx && ctx.eventSource && ctx.eventSource.on && E && E[name]) {
+                ctx.eventSource.on(E[name], cb);
+                return true;
+            }
+        } catch (e) {}
+        try {
+            if (typeof eventOn === 'function' && typeof tavern_events !== 'undefined' && tavern_events[name]) {
+                eventOn(tavern_events[name], cb);
+                return true;
+            }
+        } catch (e) {}
+        return false;
+    }
+    function onStop() {
+        if (!on) return;
+        console.info(LOG, 'gen-stop');
+        if (cfg.auto) { disengage(); notify(); }
+    }
+    function bind() {
+        if (bound) return;
+        bound = true;
+        bindEvt('GENERATION_STARTED', function (type, opt, dryRun) {
+            if (dryRun) { console.info(LOG, 'skip dry-run', type); return; }
+            console.info(LOG, 'gen-start', type);
+            if (cfg.auto) engage();
+        });
+        bindEvt('GENERATION_STOPPED', onStop);
+        bindEvt('GENERATION_ENDED', onStop);
+    }
+
+    function waitReady(n) {
+        if (ctxObj()) { bind(); return; }
+        if (n > 40) { bind(); return; }   // 约 8 秒兜底：用全局 eventOn 再试
+        setTimeout(function () { waitReady(n + 1); }, 200);
+    }
+    function init() {
+        waitReady(0);
+        window.addEventListener('pagehide', function () { disengage(); });
+        document.addEventListener('visibilitychange', function () {
+            if (document.visibilityState === 'visible') {
+                if (!bound) bind();
+                if (on) { audioOn(); lockOn(); wkOn(); bcOn(); }
+            }
+        });
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+    else init();
 })();
