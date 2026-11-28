@@ -13523,3 +13523,206 @@
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
     else init();
 })();
+
+/* ═════════════════════════════════════════════════════════════════════
+   模块 · 性能探针（v3.10.4 临时诊断版）
+   ─────────────────────────────────────────────────────────────────────
+   【为什么要有这个东西】
+   用户连续报「滑动卡 / 点按钮卡 / 点开要等很久」，前三次都是我在读代码猜，
+   猜一次错一次。这次不猜了：把真实的帧率、长任务、点击后掉帧、节点数、
+   样式规则数、内存全部量出来，回传到本机 8765 端口，看数据说话。
+
+   【采集什么】
+     fps   —— 每秒帧数（只在 <45 帧或最差帧 >90ms 时上报，避免刷量）
+     click —— 任意点击后 900ms 内的帧数与长任务数（定位「点开很慢」）
+     longtask —— 主线程长任务（>50ms）的耗时与容器归因
+     snap  —— 启动后与每 8 秒的节点数 / .mes 数 / content-visibility 命中数
+              / 样式表规则数 / JS 堆内存 / 插件自己的 console 日志尾巴
+     log   —— 插件自身 console 输出会被打上时间戳一起回传，
+              用来把「长任务」对回「哪段插件代码在跑」
+
+   【怎么关】
+   localStorage.mf_diag = '0' 然后刷新。采集本身开销极小（一次 1s 的帧计数
+   + 被动 observer），不影响正常使用。
+
+   【数据落到哪】
+   POST http://127.0.0.1:8765/  →  .workbuddy/diag/mfdiag.jsonl
+   网络不通就退回 localStorage.mf_diag_buf（最后 60 条），并弹一个角落小条。
+   ═════════════════════════════════════════════════════════════════════ */
+(function () {
+    var EP = 'http://127.0.0.1:8765/';
+    var EP_ALT = 'http://localhost:8765/';
+    var useAlt = false;
+    var on = true;
+    try { on = localStorage.getItem('mf_diag') !== '0'; } catch (e) { }
+    if (!on) { console.log('[mf-diag] 已按 localStorage.mf_diag=0 关闭'); return; }
+
+    var T0 = (window.performance && performance.now) ? performance.now() : Date.now();
+    function now() { return Math.round(((window.performance && performance.now) ? performance.now() : Date.now()) - T0); }
+
+    var q = [], sending = false, netOk = null, sentCount = 0, failCount = 0;
+
+    function flush() {
+        if (!q.length || sending) return;
+        sending = true;
+        var arr = q; q = [];
+        var url = useAlt ? EP_ALT : EP;
+        try {
+            fetch(url, {
+                method: 'POST',
+                mode: 'no-cors',
+                headers: { 'content-type': 'text/plain' },
+                body: JSON.stringify(arr)
+            }).then(function () {
+                sending = false; netOk = true; sentCount += arr.length;
+            }, function () {
+                sending = false;
+                /* 127.0.0.1 不行就换 localhost 再试一次（CSP/解析差异） */
+                if (!useAlt) { useAlt = true; q = arr.concat(q); flush(); return; }
+                netOk = false; failCount++;
+                keepLocal(arr);
+            });
+        } catch (e) {
+            sending = false; netOk = false;
+            keepLocal(arr);
+        }
+    }
+    function keepLocal(arr) {
+        try {
+            var prev = [];
+            try { prev = JSON.parse(localStorage.getItem('mf_diag_buf') || '[]'); } catch (e) { prev = []; }
+            localStorage.setItem('mf_diag_buf', JSON.stringify(prev.concat(arr).slice(-60)));
+        } catch (e) { }
+    }
+    function push(o) {
+        try {
+            o.t = now();
+            q.push(o);
+            if (q.length >= 30) flush();
+        } catch (e) { }
+    }
+    setInterval(flush, 1500);
+
+    /* 1. 把插件自己的 console 输出变成时间线标记 ------------------------- */
+    var logs = [];
+    ['log', 'info', 'warn', 'debug', 'error'].forEach(function (k) {
+        if (!console[k]) return;
+        var orig = console[k].bind(console);
+        console[k] = function () {
+            try {
+                var s = '', n = Math.min(arguments.length, 4);
+                for (var i = 0; i < n; i++) {
+                    var a = arguments[i];
+                    if (typeof a === 'string') s += a;
+                    else { try { s += JSON.stringify(a); } catch (e2) { s += String(a); } }
+                    s += ' ';
+                }
+                if (s) {
+                    logs.push(now() + 'ms ' + s.slice(0, 150));
+                    if (logs.length > 120) logs.shift();
+                }
+            } catch (e) { }
+            return orig.apply(null, arguments);
+        };
+    });
+
+    /* 2. 长任务 --------------------------------------------------------- */
+    var lt = [];
+    try {
+        new PerformanceObserver(function (list) {
+            var es = list.getEntries();
+            for (var i = 0; i < es.length; i++) {
+                var e = es[i], at = e.attribution && e.attribution[0];
+                lt.push({
+                    d: Math.round(e.duration),
+                    s: Math.round(e.startTime),
+                    a: at ? (at.containerType + ' ' + String(at.containerSrc || at.name || '').slice(0, 90)) : ''
+                });
+                if (lt.length > 60) lt.shift();
+            }
+        }).observe({ entryTypes: ['longtask'], buffered: true });
+    } catch (e) { }
+
+    /* 3. 每秒帧数（只在卡的时候上报） ----------------------------------- */
+    var fCount = 0, worst = 0, lastT = Date.now(), secT = Date.now();
+    (function loop() {
+        var t = Date.now();
+        fCount++;
+        var dt = t - lastT;
+        if (dt > worst) worst = dt;
+        lastT = t;
+        if (t - secT >= 1000) {
+            if (fCount < 45 || worst > 90) push({ tag: 'fps', f: fCount, w: worst });
+            fCount = 0; worst = 0; secT = t;
+        }
+        requestAnimationFrame(loop);
+    })();
+
+    /* 4. 点击后 900ms 掉帧探针 ------------------------------------------ */
+    document.addEventListener('click', function (ev) {
+        var el = ev.target;
+        if (!el || el.nodeType !== 1) return;
+        var sel = '';
+        try {
+            var cc = el.closest ? el.closest('.character_select,.drawer-icon,.mes,#top-settings-holder,#mf-detail,.mf-tb-svg') : null;
+            var idEl = el.closest ? el.closest('[id]') : null;
+            sel = (idEl && idEl.id ? '#' + idEl.id : '') + ' <' + (el.tagName || '?') + ' ' + String(el.className || '').slice(0, 40) + '>'
+                + (cc ? ' @' + (cc.id || String(cc.className).slice(0, 40)) : '');
+        } catch (e) { }
+        var s = Date.now(), frames = 0, base = lt.length;
+        (function tick() {
+            if (Date.now() - s < 900) { frames++; requestAnimationFrame(tick); }
+            else {
+                var sub = lt.slice(base), mx = 0;
+                for (var i = 0; i < sub.length; i++) if (sub[i].d > mx) mx = sub[i].d;
+                push({
+                    tag: 'click', sel: sel.slice(0, 110),
+                    frames: frames, ms: Date.now() - s,
+                    lt: sub.length, ltmax: mx
+                });
+            }
+        })();
+    }, true);
+
+    /* 5. 体量快照 ------------------------------------------------------- */
+    function snap(why) {
+        try {
+            var chat = document.getElementById('chat');
+            var rules = 0;
+            for (var i = 0; i < document.styleSheets.length; i++) {
+                try { rules += document.styleSheets[i].cssRules.length; } catch (e) { }
+            }
+            push({
+                tag: 'snap', why: why,
+                nodes: document.getElementsByTagName('*').length,
+                mes: chat ? chat.querySelectorAll('.mes').length : -1,
+                mesNodes: chat ? chat.getElementsByTagName('*').length : -1,
+                cont: chat ? chat.querySelectorAll('.mf-lc-contain').length : -1,
+                lcOn: chat ? chat.classList.contains('mf-lc-on') : false,
+                sheets: document.styleSheets.length,
+                rules: rules,
+                mem: (window.performance && performance.memory) ? Math.round(performance.memory.usedJSHeapSize / 1048576) : -1,
+                logs: logs.slice(-18)
+            });
+            logs = [];
+        } catch (e) { }
+    }
+    setTimeout(function () { snap('boot'); }, 3500);
+    setInterval(function () { snap('tick'); }, 8000);
+
+    /* 6. 网络不通时的角落小条（正常发得出去就不显示） ------------------- */
+    setTimeout(function () {
+        if (netOk !== false) return;
+        try {
+            var d = document.createElement('div');
+            d.id = 'mf-diag-hud';
+            d.style.cssText = 'position:fixed;left:6px;bottom:6px;z-index:2147483000;'
+                + 'font:11px/1.4 monospace;color:#fff;background:rgba(0,0,0,.72);'
+                + 'padding:4px 7px;border-radius:6px;pointer-events:none;max-width:70vw;white-space:pre-wrap';
+            d.textContent = '[mf-diag] 回传失败 ' + failCount + ' 次 / 本地缓存 ' + q.length + ' 条';
+            document.body.appendChild(d);
+        } catch (e) { }
+    }, 9000);
+
+    console.log('[mf-diag] 探针启动，回传 ' + EP);
+})();
