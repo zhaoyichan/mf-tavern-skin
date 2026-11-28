@@ -6714,6 +6714,10 @@ button.naw-artist-del:hover{color:var(--naw-accent,#a00)!important}
   border: 1px solid var(--mf-line, #e7e2d7) !important;
   box-shadow: 0 1px 2px rgba(90, 74, 48, .05) !important;
   overflow: hidden !important;
+  /* ★ v3.10.3：卡片原生是 div，从头到尾没有 cursor:pointer ——
+     鼠标移上去不变小手（用户原话「鼠标移过去没有显示可以点击」）。
+     纯文字化后它看起来就是一张可点的卡片，更必须有手型。 */
+  cursor: pointer !important;
 }
 /* hero / big 大格不再跨行，全部拉回普通一行 */
 #rm_print_characters_block.mf-wall > .character_select.mf-hero,
@@ -6804,6 +6808,7 @@ button.naw-artist-del:hover{color:var(--naw-accent,#a00)!important}
   order: 0 !important;
   filter: none !important;
   transform: translateY(-50%) !important;
+  cursor: pointer !important;
 }
 
 /* 8. ＋ 新建卡：保持原生按钮，压成一行淡色。 */
@@ -6828,3 +6833,18 @@ button.naw-artist-del:hover{color:var(--naw-accent,#a00)!important}
 #rm_print_characters_block.mf-wall > .back_block {
   grid-column: 1 / -1 !important;
 }
+
+/* ───────────── 三、v3.10.3 点击/指针保险 ───────────── */
+
+/* 胶囊工具栏显式放行指针事件。
+   现状：#top-settings-holder 与 #top-bar 是 **兄弟节点**（都已核实：
+   index.html 里 #top-bar 是自闭合空壳），所以 #top-bar 的
+   pointer-events:none 不会传导到胶囊。
+   但上游哪天把胶囊挪进 #top-bar（pointer-events 是继承属性），
+   整条工具栏就会变成「点不动、鼠标移上去不变手型」——
+   这条零副作用，先把地板钉死。 */
+body.mf-tb-js #top-settings-holder { pointer-events: auto !important; }
+
+/* 工具栏每颗图标：手型 + 明确的 hover 过渡（纯文字化不影响它，
+   但用户明确报了「鼠标移过去没有显示可以点击」，这里是第二条保险）。 */
+body.mf-tb-js #top-settings-holder .drawer-icon { cursor: pointer !important; }

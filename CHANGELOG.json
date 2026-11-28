@@ -3,6 +3,17 @@
   "name": "米白护眼 · 整套皮肤",
   "versions": [
     {
+      "version": "3.10.3",
+      "date": "2026-11-29",
+      "changes": [
+        "修复「整个酒馆点按钮很卡」：默认头像的定时兜底原来是每 10 秒 document.querySelectorAll('img') 扫全页，长对话几千张头像图会把主线程按住几百毫秒，期间点击全部排队、hover 不重绘。现只扫 #chat 与 #avatar_load_preview，周期放宽到 30 秒",
+        "修复「点按钮反复点不开」：工具栏长按判定的松手监听原绑在 holder 冒泡阶段，被任意按钮 stopPropagation 后就清不掉定时器，480ms 后误判长按并吞掉下一次 click。现改绑 window 捕获阶段，任何情况下都能清",
+        "修复角色墙「滑动卡」残留：角色墙 3 秒巡检原来命中同一节点仍会无条件重跑 mfMarkWall（31 张卡逐个 class/setAttribute）+ mfEnsureNewCard，等于每 3 秒标脏一次全列表。现命中即返回，DOM 变化交给观察器",
+        "角色墙观察器不再观察 rm_print_characters_block（纯文字化后无头像，观察它全是白做功），同名 setAttribute 加同值跳过",
+        "补 cursor:pointer：角色卡与收藏星标原来没有手型，用户反馈「鼠标移过去没有显示可以点击」；工具栏胶囊与图标同步补手型并显式放行 pointer-events"
+      ]
+    },
+    {
       "version": "3.10.2",
       "date": "2026-11-29",
       "changes": [

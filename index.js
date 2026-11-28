@@ -3001,8 +3001,23 @@
                     clearTimeout(pressTimer); pressTimer = null;
                 }
             });
-            ['pointerup', 'pointercancel', 'pointerleave'].forEach(function (t) {
-                holder.addEventListener(t, function () { clearTimeout(pressTimer); pressTimer = null; });
+            /* ★★★ v3.10.3：松手必须绑在 window 的**捕获阶段**。
+               原来绑在 holder 冒泡阶段 —— 只要点的那颗按钮自己
+               stopPropagation 了 pointerup（酒馆的 drawer / 第三方扩展
+               的按钮很常见这么做），holder 就收不到 → pressTimer 不清 →
+               480ms 后误判成长按：longPressed 置 true，还会顺手 openPanel()
+               或 hideOne() 把图标藏掉。下一次点击又被 holder 的捕获
+               click 吃掉。这就是用户说的「点按钮反复点不开」：
+               点一下没反应，再点一下才生效，甚至图标直接消失。
+               window 捕获阶段先于任何子元素冒泡/停止传播，一定收得到。 */
+            ['pointerup', 'pointercancel'].forEach(function (t) {
+                window.addEventListener(t, function () {
+                    if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
+                }, true);
+            });
+            /* 鼠标移出胶囊本身就是「不打算长按了」，这条留在 holder 上即可。 */
+            holder.addEventListener('pointerleave', function () {
+                if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
             });
 
             /* 长按后松手会再触发一次 click（会把抽屉打开 / 把顶栏折叠），
@@ -7473,8 +7488,14 @@
         if (!block) return;
 
         var kids = Array.prototype.slice.call(block.children);
+        /* ★ v3.10.3：只在「真的有这个 class」时才动，避免无意义标脏。
+           原来无条件 remove 再 add，31 张卡 × 2 个 class = 每轮 62 次
+           class 变更通知，即使值没变浏览器也要走一遍属性变更流程。 */
         for (var i = 0; i < kids.length; i++) {
-            kids[i].classList.remove('mf-hero', 'mf-big');
+            var kb = kids[i].classList;
+            if (kb && (kb.contains('mf-hero') || kb.contains('mf-big'))) {
+                kb.remove('mf-hero', 'mf-big');
+            }
         }
 
         /* 只认真正的角色格子，跳过分组 / 文件夹 / 空态 / 返回块
@@ -7512,8 +7533,11 @@
                     var wd = wc.data || {};
                     var firstGreet = String(wd.first_mes || wc.first_mes || '').trim();
                     if (firstGreet) {
-                        card.setAttribute('data-mf-greet',
-                            firstGreet.replace(/\r/g, '').replace(/\s+/g, ' ').slice(0, 60));
+                        var gtxt = firstGreet.replace(/\r/g, '').replace(/\s+/g, ' ').slice(0, 60);
+                        /* 同值就别写：setAttribute 即使值一样也会触发属性变更通知 */
+                        if (card.getAttribute('data-mf-greet') !== gtxt) {
+                            card.setAttribute('data-mf-greet', gtxt);
+                        }
                     }
                 }
             }
@@ -8021,7 +8045,13 @@
         });
         var observedTargets = [];
         function attachTargets() {
-            var ids = ['chat', 'rm_print_characters_block', 'avatar_load_preview'];
+            /* ★ v3.10.3：把 rm_print_characters_block 从观察列表里彻底摘掉。
+               角色墙已纯文字化，头像 display:none，一个 img 都不显示；
+               但观察器挂着 subtree + attributes(src)，角色墙每次重绘/翻页/
+               滚动产生虚拟节点都会把回调打起来，回调里再 querySelectorAll
+               扫一遍 31 张卡的 img（每张还要 closest() 认祖先）——
+               纯属白做功，正是「滑动卡」的残留来源。 */
+            var ids = ['chat', 'avatar_load_preview'];
             var attached = 0;
             for (var i = 0; i < ids.length; i++) {
                 var el = document.getElementById(ids[i]);
@@ -8043,7 +8073,7 @@
         MF_DEFAULT_AVATAR_OBS = obs;
         /* 容器还没出来就重试；最多 40 次 × 250ms = 10 秒，够了。 */
         (function waitTargets(tries) {
-            if (attachTargets() && observedTargets.length >= 3) return;
+            if (attachTargets() && observedTargets.length >= 2) return;
             if (tries > 40) return;
             setTimeout(function () { waitTargets(tries + 1); }, 250);
         })(0);
@@ -8058,17 +8088,34 @@
             MF_DEFAULT_AVATAR_TIMER = setInterval(function () {
                 if (document.hidden) return;
                 if (!document.body) return;
-                var list = document.querySelectorAll('img');
-                for (var i = 0; i < list.length; i++) {
-                    var im = list[i];
-                    /* 已经换过的跳过 —— 保证「每张图只随机一次」，
-                       否则巡检会不停换，图片一直在跳（主人会以为在抽卡）。 */
-                    if (im.getAttribute('data-mf-default-avatar')) continue;
-                    /* 已经判定过「不是默认图」的也跳过 —— 省掉重复 fetch */
-                    if (MF_VERDICT.has(im)) continue;
-                    mfSwapDefaultAvatar(im);
+                /* ★★★ v3.10.3：「整个酒馆点按钮很卡」的真凶就在这行。
+                   原来这里是 document.querySelectorAll('img') —— 每 10 秒
+                   把**整页**所有图片拉成一份 NodeList。用户的聊天有几千条
+                   消息，光 #chat 里的头像 img 就几千个，于是每 10 秒都要：
+                   新建几千元素的快照 → 逐个 getAttribute → 逐个调
+                   mfSwapDefaultAvatar（里面还要 closest() 往上爬祖先）。
+                   主线程被按住几百毫秒，这期间所有点击都排在队列里、
+                   :hover 不会重绘 —— 表现就是用户说的
+                   「点按钮反复点不开」「鼠标移过去没有显示可以点击」
+                   「整个酒馆点按钮很卡，不只是角色墙，工具栏也一样」。
+                   → 只扫「真的会出现默认头像」的两个容器（和观察器同范围），
+                     角色墙纯文字化后一个 img 都不参与，直接排除在外。 */
+                var scopes = ['chat', 'avatar_load_preview'];
+                for (var s = 0; s < scopes.length; s++) {
+                    var root = document.getElementById(scopes[s]);
+                    if (!root || !root.querySelector) continue;
+                    var list = root.querySelectorAll('img');
+                    for (var i = 0; i < list.length; i++) {
+                        var im = list[i];
+                        /* 已经换过的跳过 —— 保证「每张图只随机一次」，
+                           否则巡检会不停换，图片一直在跳（主人会以为在抽卡）。 */
+                        if (im.getAttribute('data-mf-default-avatar')) continue;
+                        /* 已经判定过「不是默认图」的也跳过 —— 省掉重复 fetch */
+                        if (MF_VERDICT.has(im)) continue;
+                        mfSwapDefaultAvatar(im);
+                    }
                 }
-            }, 10000);
+            }, 30000);
         }
     }
 
@@ -8172,7 +8219,17 @@
 
             var b = document.querySelector('#rm_print_characters_block');
             if (!b) return false;
-            if (b === block && mo) { mfMarkWall(b); mfEnsureNewCard(b); return true; }
+            /* ★★★ v3.10.3：这里是「整个酒馆周期性地卡一下」的第二处真凶。
+               原来命中同一节点时还会**每 3 秒无条件重跑一遍**
+               mfMarkWall(b) + mfEnsureNewCard(b)：
+                 · mfMarkWall 对 31 张卡逐个 classList.remove/add + setAttribute
+                 · mfEnsureNewCard 做一次整棵子树 querySelector
+               注释写的是「巡检平时是空转（命中就什么都不做）」，实际不是。
+               每 3 秒把 31 张卡标脏一次 → 样式重算 + 重绘，滚动和点击
+               都被这波周期性重排打断。
+               现在命中同一节点就直接返回：DOM 变了有 MutationObserver 兜着，
+               节点被替换了才走下面重新挂载。 */
+            if (b === block && mo) return true;
 
             block = b;
             mfMarkWall(b);
