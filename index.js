@@ -13643,8 +13643,33 @@
         }).observe({ entryTypes: ['longtask'], buffered: true });
     } catch (e) { }
 
-    /* 3. 每秒帧数（只在卡的时候上报） ----------------------------------- */
-    var fCount = 0, worst = 0, lastT = Date.now(), secT = Date.now();
+    /* 2b. Event Timing：原生量「点击 → 下一帧画面」的真实延迟 -----------
+       这个指标最贴合用户说的「点一下要等好久才出来」：
+       duration 就是 input 到 next paint 的完整耗时。 */
+    try {
+        new PerformanceObserver(function (list) {
+            var es = list.getEntries();
+            for (var i = 0; i < es.length; i++) {
+                var e = es[i];
+                if (e.duration < 60) continue;
+                var tgt = e.target;
+                var name = '';
+                try {
+                    name = tgt ? ((tgt.id ? '#' + tgt.id : '') + ' <' + tgt.tagName + ' ' + String(tgt.className || '').slice(0, 40) + '>') : '';
+                } catch (e2) { }
+                push({
+                    tag: 'evt', k: e.name,
+                    d: Math.round(e.duration),
+                    ps: Math.round((e.processingStart || 0) - (e.startTime || 0)),
+                    pd: Math.round((e.processingEnd || 0) - (e.processingStart || 0)),
+                    pre: Math.round((e.startTime || 0)),
+                    el: name.slice(0, 80)
+                });
+            }
+        }).observe({ entryTypes: ['event'], durationThreshold: 60, buffered: true });
+    } catch (e) { }
+
+    /* 3. 每秒帧数（只在卡的时候上报） ----------------------------------- */    var fCount = 0, worst = 0, lastT = Date.now(), secT = Date.now();
     (function loop() {
         var t = Date.now();
         fCount++;
