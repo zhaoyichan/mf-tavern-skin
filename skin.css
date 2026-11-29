@@ -6848,3 +6848,203 @@ body.mf-tb-js #top-settings-holder { pointer-events: auto !important; }
 /* 工具栏每颗图标：手型 + 明确的 hover 过渡（纯文字化不影响它，
    但用户明确报了「鼠标移过去没有显示可以点击」，这里是第二条保险）。 */
 body.mf-tb-js #top-settings-holder .drawer-icon { cursor: pointer !important; }
+
+/* ───────────── 四、v3.12.1 提示框接管：顶部一行小药丸（深色） ───────────── */
+
+/* 演变过程（为什么是这个样子）
+   ───────────────────────────────────────────────────────────────────
+   v3.10.7：只做 pointer-events:none —— 因为实测 53 次指针事件打在
+            `#toast-container.toast-top-center` 上，它是一条横贯顶部的长条，
+            正好压住顶栏图标 → 「鼠标没手型、点了没反应」。
+   v3.12.0：改成右下角纸色卡片（290px，最多 3 行）—— 解决了遮挡和叠放，
+            但用户明确不要这个形态：位置要在顶部、要更小、不要卡片、要深色。
+   v3.12.1（本版）：
+     · 顶部居中，宽度按内容收缩（最多 260px / 手机 70vw），不铺满、不横贯；
+     · 极小一颗药丸：高约 20px，圆角 5px，无边框、无左侧色条、无阴影；
+     · 深色半透明底 + 浅色字，单行，超出用省略号；
+     · 容器与药丸全部 pointer-events:none —— 顶栏图标永远点得到
+       （这是 v3.10.7 那个事故的教训，宁可不可点也不能挡顶栏）；
+     · 纵向排队，条与条 4px，最多 3 条，永不重叠。 */
+
+#toast-container {
+  position: fixed !important;
+  top: 6px !important;
+  left: 0 !important;
+  right: 0 !important;
+  bottom: auto !important;
+  width: auto !important;
+  max-width: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  gap: 4px !important;
+  transform: none !important;
+  pointer-events: none !important;
+  z-index: 2147483000 !important;
+}
+
+#toast-container > div {
+  position: relative !important;
+  display: inline-block !important;
+  width: auto !important;
+  min-width: 0 !important;
+  max-width: min(260px, 70vw) !important;
+  margin: 0 !important;
+  padding: 3px 9px 4px !important;
+  border-radius: 5px !important;
+  border: 0 !important;
+  background: rgba(26, 24, 20, .90) !important;
+  background-image: none !important;
+  box-shadow: none !important;
+  color: #e9e4d8 !important;
+  font-size: 11px !important;
+  line-height: 1.34 !important;
+  letter-spacing: .1px !important;
+  opacity: 1;                 /* ★ v3.12.3：去掉 !important —— 它把淡出锁死，弹窗看着像定住不走 */
+  filter: none !important;
+  text-shadow: none !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  pointer-events: none !important;
+  cursor: default;
+  transition: opacity .12s ease, transform .12s ease;
+  /* ★ v3.12.4 纯样式兜底：不管 JS 有没有挂上定时器、调用方是不是传了
+     timeOut:0，3.36s 后必定自己淡出并不再占位。
+     （前端两道 JS 兜底：hook toastr 入口 + 2s 轮询；这里是第三道，
+       扩展加载失败也照样生效。） */
+  animation: mf-toast-life 4s linear forwards !important;
+}
+
+@keyframes mf-toast-life {
+  0%, 84% { opacity: 1; }
+  100%    { opacity: 0; visibility: hidden; }
+}
+
+#toast-container > .toast-info    { background: rgba(24, 30, 36, .90) !important; }
+#toast-container > .toast-success { background: rgba(22, 34, 24, .90) !important; }
+#toast-container > .toast-warning { background: rgba(44, 34, 14, .92) !important; color: #f0e4c6 !important; }
+#toast-container > .toast-error   { background: rgba(52, 24, 20, .92) !important; color: #f2ddd6 !important; }
+
+/* 标题和正文压到同一行里，整颗只有一行高 */
+#toast-container .toast-title {
+  display: inline !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  color: inherit !important;
+}
+#toast-container .toast-title::after { content: ' · '; font-weight: 400; opacity: .65; }
+#toast-container .toast-message {
+  display: inline !important;
+  font-size: 11px !important;
+  line-height: inherit !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  color: inherit !important;
+  word-break: keep-all;
+}
+
+#toast-container .toast-close-button,
+#toast-container .toast-progress { display: none !important; }
+
+@media (max-width: 560px) {
+  #toast-container { top: 4px !important; }
+  #toast-container > div {
+    max-width: min(230px, 72vw) !important;
+    padding: 2px 8px 3px !important;
+    font-size: 10.5px !important;
+  }
+  #toast-container .toast-title,
+  #toast-container .toast-message { font-size: 10.5px !important; }
+}
+
+/* ───────────── 五、v3.11.0 活跃时长 · 按角色明细 ───────────── */
+
+/* 设置面板里的「明细 / 清零」是文字按钮，不能被 .mf-fs 的 26px 固定宽压扁 */
+#mf-tb-mgmt .mf-fs button.mf-fs-w {
+  width: auto !important;
+  min-width: 42px;
+  padding: 0 9px !important;
+}
+
+#mf-tb-mgmt .mf-act-box {
+  margin: 8px 0 2px;
+  border: 1px solid var(--mf-line);
+  border-radius: 9px;
+  background: var(--mf-paper);
+  box-shadow: 0 1px 2px rgba(120, 105, 80, .10);
+  max-height: 268px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+#mf-tb-mgmt .mf-act-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--mf-line);
+  position: sticky;
+  top: 0;
+  background: var(--mf-paper);
+  z-index: 1;
+}
+#mf-tb-mgmt .mf-act-tabs button {
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--mf-line2);
+  background: var(--mf-paper2);
+  color: var(--mf-ink2);
+  box-shadow: none;
+  cursor: pointer;
+}
+#mf-tb-mgmt .mf-act-tabs button.on {
+  background: var(--mf-accent-bg);
+  border-color: rgba(168, 154, 126, .55);
+  color: var(--mf-accent-deep);
+  font-weight: 600;
+}
+#mf-tb-mgmt .mf-act-n { font-size: 11px; color: var(--mf-ink2); }
+
+#mf-tb-mgmt .mf-act-list { padding: 4px 9px 8px; }
+#mf-tb-mgmt .mf-act-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 12px;
+}
+#mf-tb-mgmt .mf-act-row + .mf-act-row { border-top: 1px dashed rgba(168, 154, 126, .22); }
+#mf-tb-mgmt .mf-act-nm {
+  flex: 0 0 34%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--mf-ink);
+}
+#mf-tb-mgmt .mf-act-bar {
+  flex: 1 1 auto;
+  height: 5px;
+  border-radius: 3px;
+  background: rgba(168, 154, 126, .16);
+  overflow: hidden;
+}
+#mf-tb-mgmt .mf-act-bar i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, rgba(168, 154, 126, .55), rgba(196, 164, 110, .55));
+}
+#mf-tb-mgmt .mf-act-tm {
+  flex: 0 0 62px;
+  text-align: right;
+  color: var(--mf-ink2);
+  font-variant-numeric: tabular-nums;
+}
+#mf-tb-mgmt .mf-act-empty { padding: 8px 10px; font-size: 11.5px; color: var(--mf-ink2); }

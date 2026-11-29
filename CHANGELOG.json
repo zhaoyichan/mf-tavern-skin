@@ -3,6 +3,95 @@
   "name": "米白护眼 · 整套皮肤",
   "versions": [
     {
+      "version": "3.12.4",
+      "date": "2026-11-29",
+      "changes": [
+        "修顶栏彻底不渲染的真正根因（3.12.3 探针抓到原文：ReferenceError: MF_SKIN_BOOT is not defined, index.js:2116）：工具栏预置样式那段 IIFE 在另一个作用域里执行 MF_SKIN_BOOT += ...，而 MF_SKIN_BOOT 是模块 1 里的 var，跨作用域拿不到 → initTopbar() 第一段就抛错，图标装饰 / 折叠键 / 长按面板三件事一起没跑。现在改成 window.__mfBootExtra 传递，骨架安装时再拼起来，预置样式照常生效",
+        "同批修掉另外三处跨闭包引用（顶栏模块是独立 IIFE，模块 0 的 byId / svg / injectDialogueCss 在里面根本不可见，之前直接调用同样是 ReferenceError）：byId 与 svg 在顶栏模块内各写一份等价实现，injectDialogueCss 经 window.__mfInjectDlg 转一手",
+        "工具栏预置那段整体套 try：以后它再出任何岔子最多是「第一帧先显示原生图标」，绝不会再把整个顶栏拖死",
+        "事件绑定加整页级去重（APP.__tbBound）：initTopbar 被重试时 bound 局部变量会归零，旧逻辑会把点击/长按绑第二遍",
+        "修提示框不走：不再依赖「盯 body 子节点」找 #toast-container —— 容器被挂在 body 深层的容器下时那个监听收不到，watchToasts 永远不跑，armToast 一条都没挂上。现在三路兜底：包住 toastr 的 success/info/warning/error/publish 入口（调用完立刻扫一遍）、2 秒一次的极轻轮询（一次 getElementById）、skin.css 里再加一条 4 秒纯样式淡出动画（JS 挂了也照样消失）",
+        "性能探针改为「开机只跑 100 秒就自己停」：上一版常开，每 8 秒一次全量快照（遍历 1.1 万条 CSS 规则 + 全页 querySelector）在 1.5 万节点的页面上不是零成本，诊断不该变成负担。过期后 push / console 包装 / rAF 计数全部静默，控制台回到原样；想长期采：localStorage.mf_diag_always='1'，想彻底关：mf_diag='0'",
+        "APP.version 从 2.9.0 更正为 3.12.4（探针里 tb.v 一直报旧值）"
+      ]
+    },
+    {
+      "version": "3.12.3",
+      "date": "2026-11-29",
+      "changes": [
+        "修顶栏整体失效（3.12.2 探针实测：容器 #top-settings-holder 与 9 个 drawer 都在，但 APP.topbar 未注册、body 上没有 mf-tb-js、折叠键与面板都没建）—— 根因是 initTopbar() 在 mount() 里抛错被外层 catch 吞掉。现在 mount() 改成分步容错：建折叠键 / 绑事件 / decorate / apply 各自 try，坏一处不再连坐，其余照常生效",
+        "initTopbar 抛错时把错误原文与三层栈存进 APP.lastError（探针每轮快照回传 tb.err），并在 2.5 秒后自动重试一次 —— 若只是启动时序问题，这一次能直接自愈",
+        "修提示框定住不走：样式里 opacity:1 带 !important 会把 toastr 的淡出锁死，已去掉 !important；另给每条 toast 挂自己的 3.4 秒定时器，到点自己淡出移除，不再依赖调用方传的 timeOut（有些扩展会传 0 或极大值）"
+      ]
+    },
+    {
+      "version": "3.12.2",
+      "date": "2026-11-29",
+      "changes": [
+        "诊断版（临时）：用户反馈顶栏图标不再渲染/折叠、长按也打不开面板 —— 两者同时消失的唯一共同前提是顶栏 mount() 从未成功，而它唯一的失败条件是找不到 #top-settings-holder。探针新增顶栏自检：容器/顶栏是否存在、.drawer-icon 数量与其四层祖先链（容器若被改名可直接认出新名字）、#top-bar 与容器的孩子列表、body 上的 mf- 开关类、mf_topbar_on/col 的存储值、APP.topbar 是否注册",
+        "探针新增 window.onerror / unhandledrejection 回传：初始化中途抛错时能直接看到文件行号与栈，不必开 F12"
+      ]
+    },
+    {
+      "version": "3.12.1",
+      "date": "2026-11-29",
+      "changes": [
+        "提示框改为顶部居中的极小深色药丸：高约 20px、圆角 5px、无边框无左侧色条无阴影，深色半透明底 + 浅色字，单行显示超出用省略号；宽度按内容收缩（最多 260px / 手机 230px），不再是一块卡片",
+        "容器与药丸全部 pointer-events:none，顶栏图标永远点得到（吸取 v3.10.7 顶部横幅挡点击的教训）；不能手点关闭，改为 3.2 秒自动消失",
+        "toastr 选项改为 toast-top-center / newestOnTop=true（新的在最上面）/ timeOut=3200 / progressBar=false；最多同时 3 条，超出裁掉最旧的一条"
+      ]
+    },
+    {
+      "version": "3.12.0",
+      "date": "2026-11-29",
+      "changes": [
+        "预设面板不再「简单/详细」来回跳：烟台界面也有一套折叠改的是同一块 #openai_settings，两套各自 hidden 一遍，谁后跑谁生效。现在只保留本皮肤这套，把烟台的 foldPresets 置 false 并摘掉它插的两条折叠头（想留：localStorage.mf_keep_yt_fold='1'）",
+        "生成参数折叠条的状态记进 localStorage（mf_fold_open）：之前按钮被酒馆重画就重建、永远回到收起态，看着像「刚展开又被收起来」",
+        "卸载「酒馆提示框美化热更新」（tavern_helper 里的 folder 条目，实为 zmer-universal-toast-theme 远程加载器，会把全局配色连同别的面板一起改深）：直接 splice 掉该条目（真卸载）并清理它注入的 #zmer-universal-toast-theme-style / 面板节点；想留：localStorage.mf_keep_toast_theme='1'",
+        "提示框接管成右下角小卡片：容器钉死右下 290px、纵向排队永不重叠，每条是纸色小卡 + 左侧 3px 色条（info/success/warning/error），正文最多 3 行截断；容器不吃点击、点整条即关；最多同时 3 条，其余自动裁掉；手机窄屏自动铺满宽度",
+        "toastr 全局选项压到 positionClass=toast-bottom-right / newestOnTop=false / timeOut=4.2s / maxOpened=3 / preventDuplicates，别的扩展自己传 positionClass 也会被 CSS 拉回右下"
+      ]
+    },
+    {
+      "version": "3.11.0",
+      "date": "2026-11-29",
+      "changes": [
+        "活跃时长升级到 v2：除总时长外，按角色卡分别累计（角色 key 用 avatar 文件名，换聊天不变、换卡即分家）；群聊退回群名",
+        "设置面板「活跃时长」一行现在显示「今日 X · 累计 X · 本角色 X」，右侧新增「明细」按钮：可按今日/累计两档列出每个角色的时长与占比条（最多 300 个角色，超出按最久未活跃淘汰；列表只在展开时建 DOM，收起即清空）",
+        "对外接口：mfActive.today() / total() / days() / chars('day'|'all') / charOf('角色名')",
+        "性能：仍然只写 localStorage，30 秒一 tick、60 秒最多落盘一次（约 1~18KB），全程不碰 settings.json、不触发 SETTINGS_UPDATED",
+        "不再把请求日志写进 settings：原来每记一条日志（生图/文本AI每次请求）就把 30×8KB 日志塞进 extensionSettings 并 saveSettingsDebounced()，等于顺手触发一次 7.26MB 整包保存 + 7 秒阻塞。现在日志只进 localStorage（mf_reqlog_v1），settings 里那份旧数据读一次即删除"
+      ]
+    },
+    {
+      "version": "3.10.9",
+      "date": "2026-11-29",
+      "changes": [
+        "停用酒馆助手脚本「活跃时长统计 v2.7」：它 INTERVAL=15000，每 15 秒调一次 saveSettingsDebounced，等于每 15 秒把 7.26MB 设置整包重写，之后紧跟 7~8 秒纯 JS 阻塞。这就是「滑动卡、点按钮等半天」的主因。想留着它：localStorage.mf_keep_usage_script=1",
+        "新增自带活跃时长（替代上面那个脚本）：只写 localStorage 约 1KB，30 秒记一次，只在页面可见+窗口有焦点时计时，落盘 60 秒节流，一次都不碰 settings.json。入口在顶栏设置面板的「活跃时长」一行（今日/累计/清零）",
+        "探针减负（用户反馈加了探针后更卡）：删掉挂在最热路径上的 JSON.stringify / Storage.setItem 包装；并整段撤掉 v3.10.8 的 emit/on/off 监听器包装 —— 它 off 时只转发前两个参数，带 context/once 的注销会失败，监听器越积越多，正好就是「越点越卡」"
+      ]
+    },
+    {
+      "version": "3.10.8",
+      "date": "2026-11-29",
+      "changes": [
+        "LoAF 抓到真凶方向：3~9 秒的停顿 blockingDuration 7000~8300ms，而 styleAndLayout≈0、render≈0 —— 不是样式、不是绘制，是一段纯 JS 同步跑了七八秒，入口是 Response.json.then（/api/settings/save 的响应续体）",
+        "同一轮数据：settings 保存每 13~15 秒一次，body 7.26MB，单次 7~15 秒；随后紧跟 7~8 秒的同步阻塞，JS 堆 260↔590MB 来回涨落。这就是「上下滑动卡、点按钮卡」的同一根因",
+        "探针再升级：把每颗监听器各自耗时、事件 emit 总耗时、保存请求的调用栈、LoAF 脚本的完整路径都记下来，下一轮直接点名到文件行"
+      ]
+    },
+    {
+      "version": "3.10.7",
+      "date": "2026-11-29",
+      "changes": [
+        "抓到了「鼠标移上去没有手型、点了没反应」的真凶：不是按钮坏了，是我自己在世界书面板里留的一条诊断 toast（toast-top-center，挂 8 秒）。探针日志里 53 次 pointerover/pointerdown/mouseover 的目标是 #toast-container —— 它的容器是可命中的，顶部那条正好压在顶栏图标上，把悬停和点击全吃掉了。已整段删除（连 console 统计一起删）",
+        "同时补一条保险：#toast-container 及其 toast 本体设为 pointer-events:none，任何插件的提示条都不再能挡住顶栏点击（视觉不变）",
+        "世界书面板不再按 60 秒强行重扫全部书；只在真正没读过时读一次（loadAll 自带 5 分钟缓存 + 并发锁）",
+        "探针升级：longtask 条目一直是 0 条，说明该 entry type 在此 WebView2 里没生效。改用 LoAF（long-animation-frame）把 3~9 秒的停顿拆成「脚本 / 样式布局 / 渲染」三段，并统计跨插件 JSON 序列化、localStorage 写入、/api/settings/save 的实际耗时"
+      ]
+    },
+    {
       "version": "3.10.6",
       "date": "2026-11-29",
       "changes": [

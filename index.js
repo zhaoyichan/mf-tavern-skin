@@ -128,7 +128,7 @@
 
     if (window.__mfTavernSkin) return;              // 防重复执行
 
-    var VERSION = '2.9.0';
+    var VERSION = '3.12.4';
     var APP = window.__mfTavernSkin = { version: VERSION, modules: {} };
     var LOG = '[米白护眼]';
 
@@ -190,6 +190,9 @@
         _dlgLastCss = css;
     }
     injectDialogueCss();
+    /* ★ v3.12.4：顶栏模块（另一个 IIFE）要调它 —— 不导出就是 ReferenceError，
+       而那个错会被 step('apply') 吞掉，表现是「台词样式切了没反应」。 */
+    window.__mfInjectDlg = injectDialogueCss;
 
     function byId(id) { return document.getElementById(id); }
 
@@ -386,18 +389,26 @@
                 if (attempt < 8) setTimeout(function () { installSkeleton(attempt + 1); }, 250);
                 return;
             }
+            /* ★ v3.12.4：工具栏预置（模块 1 后面的 IIFE）追加的 CSS 走
+               window.__mfBootExtra —— 那个 IIFE 在别的作用域里，拿不到这里的
+               MF_SKIN_BOOT（旧版直接 `MF_SKIN_BOOT +=` 直接抛 ReferenceError，
+               连带整个 initTopbar() 崩掉 → 顶栏一点都不渲染）。 */
+            var css = MF_SKIN_BOOT + (window.__mfBootExtra || '');
             /* 已经是骨架就别动 —— 别每次启动都写一遍 settings.json */
-            if (ta.value === MF_SKIN_BOOT) return;
+            if (ta.value === css) return;
             try {
-                ta.value = MF_SKIN_BOOT;
+                ta.value = css;
                 if (window.jQuery) window.jQuery(ta).trigger('input');
                 else ta.dispatchEvent(new Event('input', { bubbles: true }));
-                console.log(LOG, '首屏骨架已装入主题槽位（' + MF_SKIN_BOOT.length + ' 字符，完整皮肤走 <link>）');
+                console.log(LOG, '首屏骨架已装入主题槽位（' + css.length + ' 字符，完整皮肤走 <link>）');
             } catch (e) {
                 console.warn(LOG, '装骨架失败（不影响 <link> 生效）', e);
             }
         }
         setTimeout(function () { installSkeleton(0); }, 300);
+        /* 工具栏预置（模块 1 之后的 IIFE）算完会回头叫一次这个 ——
+           万一扩展执行慢过 300ms，先装的那次会漏掉预置样式。 */
+        window.__mfReinstallSkeleton = function () { try { installSkeleton(0); } catch (e) { } };
 
         /* ★ v2.8.0：主人切主题后，ST 会把那个主题的 custom_css 写进
            power_user.custom_css（主题文件里都带一份，比如「微信读书-米」
@@ -841,9 +852,15 @@
                     '<span class="mf-fold-title">生成参数</span>' +
                     '<span class="mf-fold-sum" id="mf-fold-sum"></span>' +
                     '<span class="mf-fold-chev">' + svg('<path d="M6 9l6 6 6-6"/>') + '</span>';
+                /* ★ v3.12.0：折叠状态记在 localStorage。
+                   之前是「按钮在就有状态，按钮被酒馆重画就重来一遍」——
+                   换预设 / 重开面板时这个按钮会被重建，于是永远回到收起态，
+                   用户看到的就是「刚展开又被收起来」。 */
+                try { if (localStorage.getItem('mf_fold_open') === '1') fold.classList.add('open'); } catch (e) { }
                 fold.addEventListener('click', function () {
                     var open = fold.classList.toggle('open');
                     cfg.classList.toggle('mf-collapsed', !open);
+                    try { localStorage.setItem('mf_fold_open', open ? '1' : '0'); } catch (e) { }
                     if (open) paintFoldSum();
                 });
                 var anchor = byId('common-gen-settings-block') || byId('respective-ranges-and-temps');
@@ -2002,6 +2019,19 @@
          这里只做三件不破坏结构的事：加 class、注入 svg、插一颗新 drawer。
        ═════════════════════════════════════════════════════════════════════ */
     function initTopbar() {
+        /* ★ v3.12.4：本模块自成闭包，模块 0 的 byId / svg / injectDialogueCss
+           在这里**根本不可见**（之前直接调用 → ReferenceError → 顶栏整段不跑，
+           这就是「图标不渲染、不折叠、长按无面板」的总根因）。
+           byId / svg 就地各写一份（一模一样，零依赖）；
+           injectDialogueCss 依赖模块 0 的大堆常量，只能走 window 转一手。 */
+        function byId(id) { return document.getElementById(id); }
+        function svg(paths, vb) {
+            return '<svg viewBox="' + (vb || '0 0 24 24') + '" fill="none" stroke="currentColor"' +
+                ' stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + paths + '</svg>';
+        }
+        function injectDialogueCss(d, i) {
+            try { if (window.__mfInjectDlg) window.__mfInjectDlg(d, i); } catch (e) { }
+        }
         var KEY_ON = 'mf_topbar_on';
         var KEY_COL = 'mf_topbar_collapsed';
         var KEY_HID = 'mf_topbar_hidden';
@@ -2092,6 +2122,7 @@
              mf-tb-ready，预置整体退役，skin.css 第11节 + 真 SVG 无缝接班。
              不用 mf-tb-js 做条件——那样会被 decorate() 提前合 class 废掉（旧坑）。
            · 只对有 ICO 的 9 颗做 mask，第三方扩展的抽屉保留原生 FA 图标。 */
+        try {
         (function () {
             function maskUrl(paths) {
                 var s = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.85' stroke-linecap='round' stroke-linejoin='round'>" + paths + "</svg>";
@@ -2107,8 +2138,13 @@
                 var u = maskUrl(ICO[k]);
                 p.push(B + "#" + k + " .drawer-icon::before{content:''!important;background:currentColor!important;-webkit-mask-image:" + u + "!important;mask-image:" + u + "!important;-webkit-mask-position:center!important;mask-position:center!important;-webkit-mask-size:21px 21px!important;mask-size:21px 21px!important;-webkit-mask-repeat:no-repeat!important;mask-repeat:no-repeat!important}");
             });
-            MF_SKIN_BOOT += p.join("");
+            window.__mfBootExtra = (window.__mfBootExtra || '') + p.join("");
         })();
+        } catch (eBoot) {
+            /* 预置 CSS 生成失败只能是「第一帧先原生」，绝不能拖垮整个顶栏 */
+            console.warn(LOG, '工具栏预置 CSS 生成失败（不影响功能）', eBoot);
+        }
+        if (window.__mfReinstallSkeleton) { try { window.__mfReinstallSkeleton(); } catch (e) { } }
 
         /* ★ 状态先进内存，localStorage 只当副本（预览沙箱里存不上，
            只靠它就会「点了没反应」）。存不住最多是记不住，绝不能是点不动。 */
@@ -2599,6 +2635,14 @@
                         '" title="' + c.t + '">' + c.s + '</button>';
                 }).join('') +
                 '</div></div>' +
+                '<div class="mf-mg-sec">' +
+                '<span class="mf-mg-sec-t">活跃时长</span>' +
+                '<div class="mf-fs">' +
+                '<span class="mf-fs-v" id="mf-act-v" title="只记本地，不写设置">—</span>' +
+                '<button type="button" class="mf-fs-w" data-a="act-list" title="按角色看时长">明细</button>' +
+                '<button type="button" class="mf-fs-w" data-a="act-clear" title="清空统计">清零</button>' +
+                '</div></div>' +
+                '<div class="mf-act-box" id="mf-act-box" data-mode="day" hidden></div>' +
                 '<div class="mf-upd" id="mf-upd">' +
                 '<button type="button" class="mf-upd-toggle" data-a="update">检查更新 ↻</button>' +
                 '</div>' +
@@ -2631,6 +2675,29 @@
                 var b = e.target.closest('button[data-a], .mf-fs-v');
                 if (!b) return;
                 var a = b.getAttribute('data-a') || 'fs0';
+                if (a === 'act-list') {
+                    var box = document.getElementById('mf-act-box');
+                    if (box) {
+                        if (box.hidden) {
+                            box.hidden = false;
+                            if (typeof window.__mfActRender === 'function') window.__mfActRender(box, box.getAttribute('data-mode') || 'day');
+                        } else {
+                            box.hidden = true;
+                            box.innerHTML = '';   /* 关掉就清空，不留 DOM */
+                        }
+                    }
+                    return;
+                }
+                if (a === 'act-mode') {
+                    var bx = document.getElementById('mf-act-box');
+                    var m = b.getAttribute('data-m') || 'day';
+                    if (bx && typeof window.__mfActRender === 'function') window.__mfActRender(bx, m);
+                    return;
+                }
+                if (a === 'act-clear') {
+                    if (typeof window.__mfActiveClear === 'function') window.__mfActiveClear();
+                    return;
+                }
                 if (a === 'update') {
                     /* v3.8.0：两道确认。第一步只打开信息弹窗（读线上版本 + 仓库
                        CHANGELOG.json）；在弹窗里点「更新」才调 runUpdate() 真正更新。 */
@@ -2712,6 +2779,7 @@
             applyFs();      /* 面板可能是刚建的，数值要补一次 */
             applyPad();
             applyInk();
+            if (typeof window.__mfActiveRefresh === 'function') window.__mfActiveRefresh();
             position();
             panel.classList.add('on');
         }
@@ -3217,30 +3285,52 @@
             holder = byId('top-settings-holder');
             if (!holder) return false;
 
-            if (!holder.querySelector('.mf-tb-tg')) tg = makeTg();
-            else tg = holder.querySelector('.mf-tb-tg');
-
-            /* 折叠键自己的点击：只切换折叠，不冒泡给酒馆的抽屉逻辑 */
-            if (tg && !tg.dataset.mfBound) {
-                tg.dataset.mfBound = '1';
-                tg.addEventListener('click', function (e) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    if (longPressed) { longPressed = false; return; }
-                    setCol(!isCol());
-                });
-                tg.addEventListener('keydown', function (e) {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        setCol(!isCol());
-                    }
-                });
+            /* ★ v3.12.3：分步容错。
+               实测（3.12.2 探针）：holder 在 DOM 里、9 个 drawer 在、但
+               APP.topbar 没注册、body 上没有 mf-tb-js、折叠键和面板都没建。
+               也就是 initTopbar() 在 mount() 里抛了错，被外层 catch 吞掉，
+               于是「图标渲染 + 折叠键 + 长按绑定」三件事一起没了。
+               以前任何一步抛错都会让整个模块记废；现在每步各管各的，
+               坏一处不影响其余，错误原文进 APP.lastError 供探针回传。 */
+            function step(name, fn) {
+                try { return fn(); }
+                catch (e) {
+                    var msg = name + ': ' + String((e && e.message) || e);
+                    APP.lastError = (APP.lastError ? APP.lastError + ' || ' : '') + msg;
+                    console.warn(LOG, '顶栏步骤失败 · ' + name, e);
+                    return null;
+                }
             }
 
-            if (!bound) { bound = true; bind(); }
+            step('tg', function () {
+                if (!holder.querySelector('.mf-tb-tg')) tg = makeTg();
+                else tg = holder.querySelector('.mf-tb-tg');
 
-            decorate();
-            apply();
+                /* 折叠键自己的点击：只切换折叠，不冒泡给酒馆的抽屉逻辑 */
+                if (tg && !tg.dataset.mfBound) {
+                    tg.dataset.mfBound = '1';
+                    tg.addEventListener('click', function (e) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (longPressed) { longPressed = false; return; }
+                        setCol(!isCol());
+                    });
+                    tg.addEventListener('keydown', function (e) {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setCol(!isCol());
+                        }
+                    });
+                }
+            });
+
+            /* bound 在调用前就置位：bind 中途抛错也不重复绑，免得事件双触发。
+               ★ v3.12.4：bound 是 initTopbar 的局部变量，重试一次就会归零 →
+               再用 APP.__tbBound 兜一层，保证整页生命周期只绑一次。 */
+            if (!bound && !APP.__tbBound) { bound = true; APP.__tbBound = true; step('bind', bind); }
+
+            step('decorate', decorate);
+            step('apply', apply);
             return true;
         }
 
@@ -6711,28 +6801,23 @@
                 setTimeout(flushNow, 400);
                 return;
             }
-            /* ★ v2.0.10 诊断（定性后可整段删）：无条件把聊天区的真实状态念出来。
-               要判断的唯一一件事：settings 里 chat_truncation = 5，到底有没有落到 DOM。
-                 · 楼层 ≈ 5 且「更早按钮 有」 → 截断生效，卡不在楼层数，去查滚动边界；
-                 · 楼层 = 184 且「更早按钮 无」 → 截断没生效，DOM 里是全量，用户判断成立。
-               为什么用 toastr 而不是状态条：状态条马上会被 loadAll 的
-               「正在读取世界书…」覆盖掉，用户根本看不见。 */
-            try {
-                var snap = chatSnapText() + (window.__mfScrollNote ? ' ‖ ' + window.__mfScrollNote : '');
-                console.log('[mf-wb] 聊天区快照 →', snap, window.__mfScrollPerf);
-                if (window.toastr && typeof window.toastr.info === 'function') {
-                    window.toastr.info(snap, '聊天区快照', {
-                        timeOut: 8000, closeButton: true, progressBar: true, positionClass: 'toast-top-center'
-                    });
-                }
-            } catch (e) { console.warn('[mf-wb] 快照失败', e); }
-
-            /* 诊断：把最近一次「滚到底卡了多久」显示在状态条上（用户能看到） */
+            /* ★★★ v3.10.7 删掉了这里的两处「诊断留痕」，这是用户「点不开、没手型」的真凶：
+               1) 一条 toast-top-center 的「聊天区快照」提示，挂 8 秒。
+                  探针日志：53 次 pointerover/pointerdown/mouseover 的目标是
+                  `#toast-container <DIV toast-top-center>` —— 说明它的容器**是可命中的**。
+                  顶部居中那一条正好横在顶栏按钮上面，于是：
+                    · 鼠标移过去命中的是 toast 容器，不是按钮 → 不出现手型；
+                    · 点下去的事件也被 toast 容器吃掉 → 按了没反应；
+                    · 8 秒后 toast 自己消失，用户已经点了三四次。
+               2) 每次抽屉开合还往 console 打一段 DOM 统计（聊天区快照）。
+               两处都是纯诊断代码，留着只会干扰真实使用，已整段删除。
+               顺带把 loadAll 的触发收到「真的一次都没读过」——loadAll 自己带 5 分钟缓存
+               和并发锁，不必在这里再按 60 秒强行重扫。 */
             if (window.__mfScrollNote) {
                 setStatus('on', window.__mfScrollNote);
                 window.__mfScrollNote = '';
             }
-            if (BOOKS.length && (Date.now() - LOADED_AT) < 60000) return;
+            if (BOOKS.length || LOADING) return;
             loadAll(false).then(function () { render(); }).catch(function () { });
         };
         new MutationObserver(pre).observe(wi, { attributes: true, attributeFilter: ['class'] });
@@ -9983,7 +10068,27 @@
             try {
                 APP.modules.topbar = true;
                 initTopbar();
-            } catch (e) { console.warn(LOG, '顶栏挂载失败', e); }
+            } catch (e) {
+                /* ★ v3.12.3：探针实测 APP.topbar 未注册（顶栏图标不渲染/不折叠、
+                   长按也不出面板，三件事同时消失），而 #top-settings-holder 明明
+                   在 DOM 里。说明 initTopbar() 在 mount() 之前/之中就抛了，
+                   被这里的 catch 吞掉，控制台那句 warn 早就被日志轮转冲走。
+                   现在把错误原文存进 APP.lastError，探针每轮快照回传；
+                   并在 2.5 秒后自动重试一次 —— 万一是时序（抽屉还没建全），
+                   这一下就能自愈，不必等下一版。 */
+                APP.lastError = 'topbar: ' + String((e && e.message) || e)
+                    + ' | ' + String((e && e.stack) || '').split('\n').slice(0, 3).join(' > ').slice(0, 300);
+                console.warn(LOG, '顶栏挂载失败', e);
+                setTimeout(function () {
+                    try {
+                        initTopbar();
+                        APP.lastError += ' || retry OK';
+                        console.log(LOG, '顶栏重试成功');
+                    } catch (e2) {
+                        APP.lastError += ' || retry fail: ' + String((e2 && e2.message) || e2);
+                    }
+                }, 2500);
+            }
 
             try {
                 APP.modules.apiPanel = true;
@@ -10201,10 +10306,12 @@
         var c = byId('naw-cnt-log'); if (c) c.textContent = reqLog.length;   // 角标实时更新
         persistLog();                            // ★ 同步落盘，主人/我都能从 settings.json 读到
     }
-    // 把日志写进 extensionSettings，随酒馆 settings 落盘（脱敏：去掉 Authorization）
+    // 把日志写进 localStorage（v3.11.0 改）
+    // ★ 原来写的是 extensionSettings[PLUGIN].__runtimeLog + saveSettingsDebounced()：
+    //   每记一条日志就整包重写 7.26MB 设置，之后紧跟 7~8 秒同步阻塞（LoAF 实测）。
+    //   日志最多 30 条 × 8KB，本身还给 settings 增重 200 多 KB —— 纯亏。
+    //   现在只写 localStorage（几十 KB，亚毫秒），一个字节都不进 settings。
     function persistLog() {
-        var ctx = getCtx();
-        if (!ctx || !ctx.extensionSettings) return;
         try {
             var plain = reqLog.map(function (r) {
                 return { id: r.id, time: r.time, type: r.type, url: r.url,
@@ -10212,10 +10319,8 @@
                          resp: r.resp != null ? safeStringify(r.resp).slice(0, 8000) : null,
                          ok: r.ok };
             });
-            ctx.extensionSettings[PLUGIN].__runtimeLog = plain;
-            if (typeof ctx.saveSettingsDebounced === 'function') ctx.saveSettingsDebounced();
-            else if (typeof window.saveSettingsDebounced === 'function') window.saveSettingsDebounced();
-        } catch (e) {}
+            localStorage.setItem('mf_reqlog_v1', JSON.stringify(plain));
+        } catch (e) { }
     }
 
     /* ── 小工具 ── */
@@ -10299,13 +10404,26 @@
             Object.keys(DEFAULT_SETTINGS).forEach(function (k) {
                 if (saved[k] !== undefined) settings[k] = saved[k];
             });
-            // ★ 恢复落盘日志（刷新后仍能看到/复制报错）
-            if (Array.isArray(saved.__runtimeLog)) {
-                settings.__runtimeLog = saved.__runtimeLog;   // 让 settings 持有，改设置时不丢
+            // ★ 恢复日志（刷新后仍能看到/复制报错）
+            //   v3.11.0：日志搬到 localStorage；settings 里那份旧数据读一次就搬走并删除，
+            //   免得它永远陪着 7.26MB 的整包保存一起被写来写去。
+            var rawLog = null;
+            try { rawLog = localStorage.getItem('mf_reqlog_v1'); } catch (e2) { }
+            if (rawLog) {
+                try {
+                    var arrL = JSON.parse(rawLog);
+                    if (Array.isArray(arrL)) {
+                        reqLog = arrL.slice(0, 30);
+                        reqLogSeq = reqLog.reduce(function (mx, r) { return Math.max(mx, r.id || 0); }, 0);
+                    }
+                } catch (e3) { }
+            } else if (Array.isArray(saved.__runtimeLog)) {
                 reqLog = saved.__runtimeLog.map(function (r) {
                     return { id: r.id, time: r.time, type: r.type, url: r.url || '', req: r.req, resp: r.resp, ok: r.ok !== false };
                 }).slice(0, 30);
                 reqLogSeq = reqLog.reduce(function (mx, r) { return Math.max(mx, r.id || 0); }, 0);
+                persistLog();
+                delete saved.__runtimeLog;      // 从 settings 里摘掉（下次保存即瘦身）
             }
             // ★ 迁移只做一次，且绝不碰使用者已填的 key / 端点 / 角色库 / 模型名。
             //   端点完全留给使用者自己填（第三方留空、官方点选预填），迁移不写、不清。
@@ -13566,6 +13684,541 @@
 })();
 
 /* ═════════════════════════════════════════════════════════════════════
+   模块 · 活跃时长（v3.10.9）—— 替掉那个每 15 秒整包保存设置的脚本
+   ─────────────────────────────────────────────────────────────────────
+   【为什么它必须被替掉】
+   酒馆助手里的用户脚本「活跃时长统计 v2.7」写着 INTERVAL = 15000，
+   每 15 秒 tick 一次，每次调 saveSettingsDebounced()。
+   于是每 15 秒把 7.26MB 设置整包重写一遍；探针（LoAF）实测每次保存之后
+   紧跟 7~8 秒的**纯 JS 同步阻塞**（styleAndLayout 0ms / render 0ms），
+   每 13~15 秒来一轮。用户感受就是「滑一下卡三秒、点按钮等半天」。
+
+   【这一版怎么记】
+   · 只写 localStorage（约 1KB），**一次都不碰 settings.json**
+     —— 写 1KB localStorage 是亚毫秒级，不会触发任何 SETTINGS_UPDATED
+   · 30 秒一 tick，只在「页面可见 + 窗口有焦点」时计时（原脚本最小化也算，
+     所以它记的时长本来就偏大）
+   · 落盘节流：两次写入至少隔 60 秒；切后台、关页面时强制落一次
+   · 单次最多记 2 个周期，睡眠唤醒后不会一次补上几小时
+   ═════════════════════════════════════════════════════════════════════ */
+(function () {
+    /* ── 数据 ─────────────────────────────────────────────────────────
+       v2：多了「每个角色」这一维。结构尽量扁平，一条角色记录约 60 字节，
+         300 个角色 ≈ 18KB，比原来那个脚本每次往 settings 里塞的东西小三个数量级。
+         { days:{'2026-11-29':秒}, total:秒,
+           chars:{ '<avatar>': {n:'显示名', s:累计秒, d:今日秒, dd:'今日日期', at:最后活跃ms} } } */
+    var KEY = 'mf_active_v2';
+    var KEY_V1 = 'mf_active_v1';
+    var TICK = 30000;
+    var FLUSH_GAP = 60000;
+    var MAX_CHARS = 300;
+
+    var st = { days: {}, total: 0, chars: {}, lastFlush: 0, dirty: 0 };
+
+    function dayKey(d) {
+        var m = d.getMonth() + 1, dd = d.getDate();
+        return d.getFullYear() + '-' + (m < 10 ? '0' : '') + m + '-' + (dd < 10 ? '0' : '') + dd;
+    }
+    function load() {
+        try {
+            var raw = localStorage.getItem(KEY);
+            if (raw) {
+                var o = JSON.parse(raw);
+                if (o && typeof o === 'object' && o.days) {
+                    st.days = o.days || {};
+                    st.total = +o.total || 0;
+                    st.chars = (o.chars && typeof o.chars === 'object') ? o.chars : {};
+                    return;
+                }
+            }
+            /* 从 v1 搬一次（只搬总时长，v1 没有角色维度） */
+            var old = localStorage.getItem(KEY_V1);
+            if (old) {
+                var a = JSON.parse(old);
+                if (a) { st.days = a.days || {}; st.total = +a.total || 0; st.dirty = 1; }
+            }
+        } catch (e) { }
+    }
+    function prune() {
+        var keys = Object.keys(st.chars);
+        if (keys.length <= MAX_CHARS) return;
+        keys.sort(function (x, y) { return (st.chars[x].at || 0) - (st.chars[y].at || 0); });
+        var drop = keys.length - MAX_CHARS;
+        for (var i = 0; i < drop; i++) delete st.chars[keys[i]];
+    }
+    function flush(force) {
+        if (!st.dirty && !force) return;
+        var t = Date.now();
+        if (!force && t - st.lastFlush < FLUSH_GAP) return;
+        st.lastFlush = t;
+        st.dirty = 0;
+        prune();
+        try {
+            localStorage.setItem(KEY, JSON.stringify({
+                days: st.days, total: Math.round(st.total), chars: st.chars, at: t
+            }));
+        } catch (e) { }
+    }
+    /* 是否算「在用」：
+       · 页面必须可见（切到别的标签/最小化不算）
+       · 有焦点最好；但酒馆跑在 srcdoc iframe 里，document.hasFocus() 有时
+         会因为焦点在父窗口而返回 false —— 那样会整天记 0。
+         所以补一条：5 分钟内有过键鼠操作，也算在用。 */
+    var lastInput = Date.now();
+    ['pointerdown', 'keydown', 'wheel', 'touchstart', 'pointermove'].forEach(function (t) {
+        try { window.addEventListener(t, function () { lastInput = Date.now(); }, { passive: true, capture: true }); } catch (e) { }
+    });
+    function activeNow() {
+        try {
+            if (document.hidden) return false;
+            if (document.visibilityState && document.visibilityState !== 'visible') return false;
+            var focused = (typeof document.hasFocus === 'function') ? document.hasFocus() : true;
+            if (focused) return true;
+            return (Date.now() - lastInput) < 300000;
+        } catch (e) { }
+        return true;
+    }
+
+    /* 当前角色：优先用角色卡（avatar 当稳定 id，跨聊天共享），群聊退回群名。
+       取不到就只记总时长，不记角色。 */
+    function charNow() {
+        try {
+            var ctx = (window.SillyTavern && window.SillyTavern.getContext) ? window.SillyTavern.getContext() : null;
+            if (!ctx) return null;
+            var arr = ctx.characters, id = ctx.characterId;
+            if (Array.isArray(arr) && id !== undefined && id !== null && id !== '') {
+                var n = parseInt(id, 10);
+                var c = (!isNaN(n) && arr[n]) ? arr[n] : null;
+                if (c) {
+                    var key = String(c.avatar || c.name || '').replace(/\.(png|jpg|jpeg|webp)$/i, '');
+                    var name = String(c.name || c.avatar || '未命名');
+                    if (key) return { key: key, name: name };
+                }
+            }
+            if (ctx.name2) return { key: 'n_' + ctx.name2, name: String(ctx.name2) };
+        } catch (e) { }
+        return null;
+    }
+
+    var last = Date.now();
+    function tick() {
+        var now = Date.now(), dt = now - last;
+        last = now;
+        if (!activeNow()) return;
+        if (dt <= 0 || dt > TICK * 2) dt = TICK;
+        var sec = dt / 1000;
+        var k = dayKey(new Date());
+        st.days[k] = (st.days[k] || 0) + sec;
+        st.total += sec;
+
+        var ch = charNow();
+        if (ch && ch.key) {
+            var b = st.chars[ch.key];
+            if (!b) b = st.chars[ch.key] = { n: ch.name, s: 0, d: 0, dd: k, at: 0 };
+            b.n = ch.name;
+            if (b.dd !== k) { b.dd = k; b.d = 0; }
+            b.s += sec;
+            b.d += sec;
+            b.at = now;
+        }
+        st.dirty = 1;
+        flush(false);
+    }
+    load();
+    last = Date.now();
+    setInterval(tick, TICK);
+    window.addEventListener('pagehide', function () { flush(true); });
+    document.addEventListener('visibilitychange', function () {
+        last = Date.now();
+        if (document.hidden) flush(true);
+    });
+
+    /* 换角色/换聊天时把计时起点重置，免得把上一段时间算到新角色头上；
+       顺便刷新面板上的「本角色」。 */
+    try {
+        var cc0 = (window.SillyTavern && window.SillyTavern.getContext) ? window.SillyTavern.getContext() : null;
+        if (cc0 && cc0.eventSource && cc0.eventTypes && cc0.eventTypes.CHAT_CHANGED) {
+            cc0.eventSource.on(cc0.eventTypes.CHAT_CHANGED, function () {
+                last = Date.now();
+                setTimeout(function () {
+                    if (typeof window.__mfActiveRefresh === 'function') window.__mfActiveRefresh();
+                }, 300);
+            });
+        }
+    } catch (e) { }
+
+    function fmt(sec) {
+        sec = Math.max(0, Math.round(sec || 0));
+        var h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
+        if (h > 0) return h + ' 小时 ' + m + ' 分';
+        if (m > 0) return m + ' 分';
+        return sec + ' 秒';
+    }
+    function fmtShort(sec) {
+        sec = Math.max(0, Math.round(sec || 0));
+        if (sec < 60) return sec + ' 秒';
+        var h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
+        if (h > 0) return h + ' 时 ' + m + ' 分';
+        return m + ' 分';
+    }
+    function today() { return (st.days[dayKey(new Date())] || 0); }
+
+    /* 按角色列出（mode: 'day' 今日 / 'all' 累计），只算 >0 的 */
+    function charRows(mode) {
+        var k0 = dayKey(new Date()), out = [];
+        for (var k in st.chars) {
+            var b = st.chars[k];
+            if (!b) continue;
+            var sec = (mode === 'day') ? (b.dd === k0 ? (b.d || 0) : 0) : (b.s || 0);
+            if (sec <= 0) continue;
+            out.push({ key: k, name: b.n || k, sec: sec, at: b.at || 0 });
+        }
+        out.sort(function (a, b) { return b.sec - a.sec; });
+        return out;
+    }
+
+    window.__mfActiveRefresh = function () {
+        var el = document.getElementById('mf-act-v');
+        if (!el) return;
+        var c = charNow();
+        var cn = c ? (st.chars[c.key] ? (st.chars[c.key].dd === dayKey(new Date()) ? st.chars[c.key].d : 0) : 0) : 0;
+        el.textContent = '今日 ' + fmt(today()) + ' · 累计 ' + fmt(st.total) +
+            (c ? ' · 本角色 ' + fmtShort(cn) : '');
+    };
+    window.__mfActiveClear = function () {
+        st.days = {}; st.total = 0; st.chars = {}; st.dirty = 1;
+        flush(true);
+        window.__mfActiveRefresh();
+        try {
+            var box = document.getElementById('mf-act-box');
+            if (box && !box.hidden) window.__mfActRender(box.getAttribute('data-mode') || 'day');
+        } catch (e) { }
+        try { if (window.toastr) toastr.info('活跃时长已清零（含各角色）'); } catch (e) { }
+    };
+
+    /* 明细面板：只在打开时建 DOM，最多 300 行，关掉就清空 —— 不给常驻负担 */
+    window.__mfActRender = function (box, mode) {
+        if (!box) return;
+        mode = mode || box.getAttribute('data-mode') || 'day';
+        box.setAttribute('data-mode', mode);
+        var rows = charRows(mode);
+        var top = rows.length ? rows[0].sec : 1;
+        var html = '<div class="mf-act-tabs">' +
+            '<button type="button" data-a="act-mode" data-m="day"' + (mode === 'day' ? ' class="on"' : '') + '>今日</button>' +
+            '<button type="button" data-a="act-mode" data-m="all"' + (mode === 'all' ? ' class="on"' : '') + '>累计</button>' +
+            '<span class="mf-grow"></span>' +
+            '<span class="mf-act-n">' + rows.length + ' 个角色</span></div>';
+        if (!rows.length) {
+            html += '<div class="mf-act-empty">还没有记录。开一个角色的聊天，30 秒后就会出现在这里。</div>';
+        } else {
+            var limit = Math.min(rows.length, 60);
+            html += '<div class="mf-act-list">';
+            for (var i = 0; i < limit; i++) {
+                var r = rows[i];
+                var pct = Math.max(2, Math.round(r.sec / top * 100));
+                html += '<div class="mf-act-row" title="' + r.name.replace(/"/g, '&quot;') + '">' +
+                    '<span class="mf-act-nm">' + r.name.replace(/[<>&]/g, '') + '</span>' +
+                    '<span class="mf-act-bar"><i style="width:' + pct + '%"></i></span>' +
+                    '<span class="mf-act-tm">' + fmtShort(r.sec) + '</span></div>';
+            }
+            if (rows.length > limit) html += '<div class="mf-act-empty">还有 ' + (rows.length - limit) + ' 个角色没显示（只列前 60）</div>';
+            html += '</div>';
+        }
+        box.innerHTML = html;
+    };
+
+    window.mfActive = {
+        today: function () { return Math.round(today()); },
+        total: function () { return Math.round(st.total); },
+        days: function () { return JSON.parse(JSON.stringify(st.days)); },
+        chars: function (mode) { return charRows(mode || 'all'); },
+        charOf: function (name) {
+            var n = String(name || '');
+            if (!n) return null;
+            var k0 = dayKey(new Date());
+            for (var k in st.chars) {
+                if (st.chars[k] && st.chars[k].n === n) {
+                    var b = st.chars[k];
+                    return { name: b.n, total: Math.round(b.s || 0), today: Math.round(b.dd === k0 ? (b.d || 0) : 0) };
+                }
+            }
+            return null;
+        }
+    };
+
+    /* ── 顺手把原来那个脚本停掉（用户已同意）───────────────────────────
+       在它启动之前把 script.enabled 置 false —— TavernHelper 读的就是这个字段。
+       改完存一次盘，所以下次启动它也不会再自己跑起来。
+       想留着它：localStorage.mf_keep_usage_script = '1' */
+    var killed = 0;
+    function killHeavyScript() {
+        try {
+            if (localStorage.getItem('mf_keep_usage_script') === '1') return;
+            var ctx = (window.SillyTavern && window.SillyTavern.getContext) ? window.SillyTavern.getContext() : null;
+            var es = ctx && (ctx.extensionSettings || ctx.extension_settings);
+            var th = es && es.tavern_helper;
+            var arr = th && th.script && th.script.scripts;
+            if (!Array.isArray(arr)) return;
+            var hit = 0;
+            arr.forEach(function (s) {
+                if (!s || s.enabled === false) return;
+                if (/活跃时长统计/.test(String(s.name || '')) || /st_usage_tracker_local/.test(String(s.content || ''))) {
+                    s.enabled = false;
+                    hit++;
+                }
+            });
+            if (hit) {
+                killed += hit;
+                console.log('[mf-active] 已停用 ' + hit + ' 个「活跃时长统计」脚本：它每 15 秒整包保存一次设置，是全场卡顿的主因');
+                /* ★ 不在这里立刻存：一次保存就是 7.26MB + 7 秒阻塞，
+                   刚启动就冻一下太难看。延后 20 秒，让启动先跑完。
+                   这 20 秒里任何一次别的保存也会把这个 false 一起写进去。 */
+                if (!killHeavyScript._saved) {
+                    killHeavyScript._saved = 1;
+                    setTimeout(function () {
+                        try { if (ctx.saveSettingsDebounced) ctx.saveSettingsDebounced(); } catch (e) { }
+                    }, 20000);
+                }
+            }
+        } catch (e) { }
+    }
+    killHeavyScript();
+    [1500, 4000, 9000].forEach(function (ms) { setTimeout(killHeavyScript, ms); });
+    try {
+        var c0 = (window.SillyTavern && window.SillyTavern.getContext) ? window.SillyTavern.getContext() : null;
+        if (c0 && c0.eventSource && c0.eventTypes && c0.eventTypes.APP_READY) {
+            c0.eventSource.once(c0.eventTypes.APP_READY, function () { setTimeout(killHeavyScript, 0); });
+        }
+    } catch (e) { }
+
+    console.log('[mf-active] 活跃时长已接管（含每个角色）：只写 localStorage，30 秒一次，不碰 settings.json');
+})();
+
+/* ═════════════════════════════════════════════════════════════════════
+   模块 · 提示框接管 + 两处清理（v3.12.0）
+   ─────────────────────────────────────────────────────────────────────
+   ① 卸载「酒馆提示框美化热更新」
+      它挂在 tavern_helper 里（folder 条目，内含一个脚本），实际是
+      zmer-universal-toast-theme 的远程加载器：往页面插
+      #zmer-universal-toast-theme-style，把全局配色连同别的面板一起改深。
+      用户要求卸掉 → 直接从 scripts 数组里 splice（真卸载，不是置灰），
+      再清掉它已经插进来的 style / 面板节点。
+      想留着：localStorage.mf_keep_toast_theme = '1'
+   ② 提示框（toastr）接管成顶部极小的深色药丸
+      长相在 skin.css 第四节，这里管行为：
+        · toastr 全局选项压到 top-center / 最多 3 条 / 3.2 秒 / 新的在最上面
+        · MutationObserver 兜底裁剪 —— 别的扩展传 positionClass、timeOut
+          也照样裁，不会一次堆一屏
+        · 不绑点击：药丸是 pointer-events:none，永不挡顶栏（v3.10.7 的教训），
+          靠自动消失，不靠手点
+   ③ 关掉烟台界面那套重复的「预设折叠」
+      它和本皮肤第 10 节改的是同一块 #openai_settings：
+      两边各自把子节点 hidden 一遍，谁后跑谁生效 ——
+      用户看到的「只有名字 ↔ 下面一堆条目」来回跳就是这个。
+      只留本皮肤这套（状态还记住），烟台那套置 foldPresets = false。
+      想留着：localStorage.mf_keep_yt_fold = '1'
+   ═════════════════════════════════════════════════════════════════════ */
+(function () {
+    function getCtx() {
+        try {
+            return (window.SillyTavern && window.SillyTavern.getContext) ? window.SillyTavern.getContext() : null;
+        } catch (e) { return null; }
+    }
+    function settingsBag() {
+        var c = getCtx();
+        return c && (c.extensionSettings || c.extension_settings);
+    }
+    /* 只在启动后落一次盘：卸载脚本 + 关烟台折叠可能都想存，合并不重复写 7MB */
+    var saveScheduled = false;
+    function saveOnce(delay) {
+        if (saveScheduled) return;
+        saveScheduled = true;
+        setTimeout(function () {
+            try {
+                var c = getCtx();
+                if (c && typeof c.saveSettingsDebounced === 'function') c.saveSettingsDebounced();
+            } catch (e) { }
+        }, delay);
+    }
+
+    /* ── ① 卸载提示框美化 ──────────────────────────────────────────── */
+    var removed = 0;
+    function scrubDom() {
+        var nodes = document.querySelectorAll('[id^="zmer-universal-toast-theme"]');
+        for (var i = nodes.length - 1; i >= 0; i--) {
+            var el = nodes[i];
+            if (!el || !el.parentNode) continue;
+            var tag = el.tagName;
+            /* 只删它自己的样式表 / 面板 / 图层，别误伤 toast 容器 */
+            if (tag === 'STYLE' || tag === 'LINK' || tag === 'SCRIPT' ||
+                /-(style|panel|settings|layer)$/.test(el.id)) {
+                el.remove();
+            }
+        }
+    }
+    function uninstallToastTheme() {
+        if (localStorage.getItem('mf_keep_toast_theme') === '1') return;
+        try {
+            var bag = settingsBag();
+            var th = bag && bag.tavern_helper;
+            var arr = th && th.script && th.script.scripts;
+            if (Array.isArray(arr)) {
+                for (var i = arr.length - 1; i >= 0; i--) {
+                    var it = arr[i];
+                    if (!it) continue;
+                    if (/酒馆提示框美化/.test(String(it.name || '') + '|' + String(it.id || ''))) {
+                        arr.splice(i, 1);
+                        removed++;
+                    }
+                }
+            }
+        } catch (e) { }
+        scrubDom();
+    }
+    uninstallToastTheme();
+    [800, 2500, 6000, 12000].forEach(function (ms) { setTimeout(uninstallToastTheme, ms); });
+    if (removed) {
+        console.log('[mf-toast] 已卸载「酒馆提示框美化热更新」（' + removed + ' 个条目），并清掉它注入的样式');
+        saveOnce(24000);          /* 等启动跑完再落盘，别刚开就冻一下 */
+    }
+
+    /* ── ② 提示框行为 ─────────────────────────────────────────────── */
+    var MAX_OPEN = 3;
+    function tuneToastr() {
+        var t = window.toastr;
+        if (!t || !t.options) return false;
+        if (t.options.__mfTuned) return true;
+        t.options.__mfTuned = true;
+        t.options.positionClass = 'toast-top-center';   /* 顶部居中，CSS 再把它压到极小 */
+        t.options.newestOnTop = true;       /* 新的在最上面，旧的往下让 */
+        t.options.closeButton = false;
+        t.options.progressBar = false;
+        t.options.timeOut = 3200;
+        t.options.extendedTimeOut = 1500;
+        t.options.maxOpened = MAX_OPEN;
+        t.options.preventDuplicates = true;
+        return true;
+    }
+    function dismissToast(el) {
+        if (!el || el.__mfGoing) return;
+        el.__mfGoing = 1;
+        try {
+            el.style.opacity = '0';
+            el.style.transform = 'translateY(4px)';
+        } catch (e) { }
+        setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 150);
+    }
+    /* ★ v3.12.3：自己掐表，不再依赖 toastr 的 timeOut。
+       用户反馈「弹窗定在那里不走」。原因可能有两个，都得防：
+         ① 调用方显式传了 timeOut:0 / extendedTimeOut 极大（部分扩展爱这么干）；
+         ② toastr 的隐藏靠 opacity 动画，而样式里 opacity 被 !important 锁死。
+       所以这里给每条 toast 挂一个自己的定时器，到点自己淡出并 remove —— 
+       不管外面怎么调，3.4 秒必消失。 */
+    var MAX_LIFE = 3400;
+    function armToast(el) {
+        if (!el || el.__mfArmed) return;
+        el.__mfArmed = 1;
+        el.__mfTimer = setTimeout(function () {
+            if (!el.parentNode) return;
+            try {
+                el.style.transition = 'opacity .16s ease';
+                el.style.opacity = '0';
+            } catch (e) { }
+            setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 170);
+        }, MAX_LIFE);
+    }
+    function trimToasts() {
+        var b = document.getElementById('toast-container');
+        if (!b) return;
+        /* 裁数量：DOM 顺序是「新的在前」，所以删末尾那条最旧的 */
+        while (b.children.length > MAX_OPEN) b.removeChild(b.children[b.children.length - 1]);
+        for (var i = 0; i < b.children.length; i++) armToast(b.children[i]);
+    }
+    /* ★ v3.12.4：不再指望「盯 body 子节点」能找到容器。
+       toastr 的 #toast-container 可能被挂在 body 的深层子节点下（TauriTavern
+       就是这样），body 的 childList 监听根本收不到 → watchToasts 永远不跑
+       → armToast 一条都没挂上 → 弹窗只能靠 toastr 自己的 timeOut，
+       而调用方常传 timeOut:0 → 定住不走。现在三路兜底：
+         ① 包住 toastr 的四个入口方法，调用完立刻扫一遍；
+         ② 2 秒一次的极轻轮询（就一次 getElementById）；
+         ③ CSS 里还有一条 4s 的自动淡出动画（纯样式，JS 挂了也走）。 */
+    function scanToasts() {
+        if (document.hidden) return;
+        var b = document.getElementById('toast-container');
+        if (!b || !b.children.length) return;
+        trimToasts();
+    }
+    function hookToastr() {
+        var t = window.toastr;
+        if (!t || t.__mfHooked) return;
+        t.__mfHooked = 1;
+        ['success', 'info', 'warning', 'error', 'publish'].forEach(function (k) {
+            var orig = t[k];
+            if (typeof orig !== 'function') return;
+            t[k] = function () {
+                var r = orig.apply(this, arguments);
+                try { setTimeout(scanToasts, 0); } catch (e) { }
+                return r;
+            };
+        });
+    }
+    var toastObs = null, trimPending = false;
+    function watchToasts() {
+        var b = document.getElementById('toast-container');
+        if (!b || toastObs) return;
+        toastObs = new MutationObserver(function () {
+            if (trimPending) return;
+            trimPending = true;
+            setTimeout(function () { trimPending = false; trimToasts(); }, 40);
+        });
+        try { toastObs.observe(b, { childList: true }); } catch (e) { }
+        trimToasts();
+    }
+    tuneToastr();
+    hookToastr();
+    watchToasts();
+    setInterval(scanToasts, 2000);
+    try {
+        /* ★ 只用 childList（不加 subtree）：subtree 会把整页 DOM 变动都送进回调，
+           流式输出时每秒几十次，正是「越修越卡」的老坑。深层挂载的情况由 2s 轮询兜住。 */
+        var bodyObs = new MutationObserver(function () {
+            hookToastr();
+            if (tuneToastr() && document.getElementById('toast-container')) {
+                watchToasts();
+                scanToasts();
+                if (toastObs) bodyObs.disconnect();
+            }
+        });
+        bodyObs.observe(document.body, { childList: true });
+    } catch (e) { }
+
+    /* ── ③ 关掉烟台界面重复的预设折叠 ──────────────────────────────── */
+    function killYantaiFold() {
+        if (localStorage.getItem('mf_keep_yt_fold') === '1') return;
+        var changed = false;
+        try {
+            var bag = settingsBag();
+            var y = bag && bag.yantaiInterface;
+            if (y && y.foldPresets !== false) { y.foldPresets = false; changed = true; }
+        } catch (e) { }
+        /* 本会话立刻生效：把它插的两条折叠头摘掉，并放回被它藏起来的子节点。
+           （它的 refreshFold 下次跑会读到 foldPresets=false，自己也会全部放出） */
+        ['generationOpen', 'advancedOpen'].forEach(function (k) {
+            var h = document.getElementById('yt-interface-' + k);
+            if (h && h.parentNode) { h.parentNode.removeChild(h); changed = true; }
+        });
+        var hid = document.querySelectorAll('#range_block_openai .yt-if-fold-hidden, #openai_settings .yt-if-fold-hidden');
+        for (var i = 0; i < hid.length; i++) hid[i].classList.remove('yt-if-fold-hidden');
+        if (changed) {
+            console.log('[mf-fold] 已关掉烟台界面重复的预设折叠，只保留本皮肤那一套');
+            saveOnce(26000);
+        }
+    }
+    killYantaiFold();
+    [1200, 4000, 9000].forEach(function (ms) { setTimeout(killYantaiFold, ms); });
+})();
+
+/* ═════════════════════════════════════════════════════════════════════
    模块 · 性能探针（v3.10.4 临时诊断版）
    ─────────────────────────────────────────────────────────────────────
    【为什么要有这个东西】
@@ -13594,9 +14247,18 @@
     var EP = 'http://127.0.0.1:8765/';
     var EP_ALT = 'http://localhost:8765/';
     var useAlt = false;
+    /* ★ v3.12.4：**开机只跑 100 秒就自己停**。
+       上一版是常开，每 8 秒一次全量快照（遍历 1.1 万条 CSS 规则 + 全页 querySelector）
+       在 1.5 万节点的页面上不是零成本 —— 诊断不该变成负担。
+       现在只留启动窗口，够验证顶栏是否挂上；想长期采：localStorage.mf_diag_always='1'。
+       想彻底关：localStorage.mf_diag='0' 后刷新。 */
     var on = true;
     try { on = localStorage.getItem('mf_diag') !== '0'; } catch (e) { }
-    if (!on) { console.log('[mf-diag] 已按 localStorage.mf_diag=0 关闭'); return; }
+    if (!on) return;
+    var ALWAYS = false;
+    try { ALWAYS = localStorage.getItem('mf_diag_always') === '1'; } catch (e) { }
+    var DEAD = ALWAYS ? Infinity : 100000;
+    function expired() { try { return now() > DEAD; } catch (e) { return true; } }
 
     var T0 = (window.performance && performance.now) ? performance.now() : Date.now();
     function now() { return Math.round(((window.performance && performance.now) ? performance.now() : Date.now()) - T0); }
@@ -13636,6 +14298,7 @@
         } catch (e) { }
     }
     function push(o) {
+        if (expired()) return;                 /* v3.12.4：过期后彻底静默 */
         try {
             o.t = now();
             q.push(o);
@@ -13644,12 +14307,41 @@
     }
     setInterval(flush, 1500);
 
+    /* 0b. v3.12.2：把未捕获的错误也回传 -------------------------------
+       顶栏模块要是在初始化中途抛错，整段后面的代码（图标、绑定、面板）
+       都不会执行，而控制台你要开 F12 才看得到。这里直接回传，
+       下一轮数据就能看到「谁在第几行炸了」。 */
+    window.addEventListener('error', function (ev) {
+        try {
+            var e = ev && ev.error;
+            push({
+                tag: 'err',
+                m: String((ev && ev.message) || '').slice(0, 180),
+                src: String((ev && ev.filename) || '').split('/').pop().slice(0, 40),
+                ln: (ev && ev.lineno) || 0,
+                stk: e && e.stack ? String(e.stack).split('\n').slice(0, 3).join(' | ').slice(0, 300) : ''
+            });
+        } catch (x) { }
+    }, true);
+    window.addEventListener('unhandledrejection', function (ev) {
+        try {
+            var r = ev && ev.reason;
+            push({
+                tag: 'err',
+                m: 'promise: ' + String((r && r.message) || r || '').slice(0, 150),
+                src: 'unhandledrejection', ln: 0,
+                stk: r && r.stack ? String(r.stack).split('\n').slice(0, 3).join(' | ').slice(0, 260) : ''
+            });
+        } catch (x) { }
+    });
+
     /* 1. 把插件自己的 console 输出变成时间线标记 ------------------------- */
     var logs = [];
     ['log', 'info', 'warn', 'debug', 'error'].forEach(function (k) {
         if (!console[k]) return;
         var orig = console[k].bind(console);
         console[k] = function () {
+            if (expired()) return orig.apply(console, arguments);   /* 过期后原样转发，零成本 */
             try {
                 var s = '', n = Math.min(arguments.length, 4);
                 for (var i = 0; i < n; i++) {
@@ -13712,6 +14404,7 @@
 
     /* 3. 每秒帧数（只在卡的时候上报） ----------------------------------- */    var fCount = 0, worst = 0, lastT = Date.now(), secT = Date.now();
     (function loop() {
+        if (expired()) return;                 /* 过期后不再续帧 */
         var t = Date.now();
         fCount++;
         var dt = t - lastT;
@@ -13751,6 +14444,60 @@
     }, true);
 
     /* 5. 体量快照 ------------------------------------------------------- */
+    /* ★ v3.12.2：顶栏自检。用户反馈「图标不再渲染/折叠、长按也没面板」，
+       这两件事同时消失只有一个共同前提 —— 顶栏模块的 mount() 从未成功。
+       mount() 唯一的失败条件是找不到 #top-settings-holder。
+       所以这里把「容器到底还在不在、叫什么、图标挂在谁下面」直接上报，
+       不再靠猜。顺带把 body 上的开关类、面板是否建过一并带上。 */
+    function tbProbe() {
+        var out = {};
+        try {
+            var app = window.__mfTavernSkin;
+            var hd = document.getElementById('top-settings-holder');
+            var bar = document.getElementById('top-bar');
+            var ic = document.querySelector('.drawer-icon');
+            out = {
+                v: app ? app.version : '',
+                topbar: !!(app && app.topbar),          /* 顶栏模块是否注册成功 */
+                err: (app && app.lastError) ? String(app.lastError).slice(0, 260) : '',
+                mods: app && app.modules ? Object.keys(app.modules).length : -1,
+                on: (function () { try { return localStorage.getItem('mf_topbar_on'); } catch (e) { return '?'; } })(),
+                col: (function () { try { return localStorage.getItem('mf_topbar_col'); } catch (e) { return '?'; } })(),
+                body: document.body.className.split(/\s+/).filter(function (c) { return c.indexOf('mf-') === 0; }).join(','),
+                holder: !!hd,
+                bar: !!bar,
+                ico: document.querySelectorAll('.drawer-icon').length,
+                tg: !!(hd && hd.querySelector('.mf-tb-tg')),
+                panel: !!document.getElementById('mf-tb-mgmt'),
+                /* 图标往上四层祖先（带 id / 前三个 class）—— 容器改名就靠这个认出来 */
+                chain: (function () {
+                    if (!ic) return 'no-icon';
+                    var p = [], e = ic.parentElement, n = 0;
+                    while (e && n < 4) {
+                        p.push(e.tagName.toLowerCase()
+                            + (e.id ? '#' + e.id : '')
+                            + (typeof e.className === 'string' && e.className
+                                ? '.' + e.className.trim().split(/\s+/).slice(0, 3).join('.') : ''));
+                        e = e.parentElement; n++;
+                    }
+                    return p.join(' < ');
+                })(),
+                /* 顶栏两个兄弟各自的孩子（判断结构是否被重排） */
+                barKids: (function () {
+                    if (!bar) return 'no-bar';
+                    return [].slice.call(bar.children).slice(0, 6)
+                        .map(function (x) { return x.tagName.toLowerCase() + (x.id ? '#' + x.id : ''); }).join(',');
+                })(),
+                hdKids: (function () {
+                    if (!hd) return 'no-holder';
+                    return [].slice.call(hd.children).slice(0, 6)
+                        .map(function (x) { return x.tagName.toLowerCase() + (x.id ? '#' + x.id : '') + (x.className ? '.' + String(x.className).split(/\s+/)[0] : ''); }).join(',');
+                })()
+            };
+        } catch (e) { out = { err: String(e && e.message) }; }
+        return out;
+    }
+
     function snap(why) {
         try {
             var chat = document.getElementById('chat');
@@ -13768,13 +14515,17 @@
                 sheets: document.styleSheets.length,
                 rules: rules,
                 mem: (window.performance && performance.memory) ? Math.round(performance.memory.usedJSHeapSize / 1048576) : -1,
+                tb: tbProbe(),
                 logs: logs.slice(-18)
             });
             logs = [];
         } catch (e) { }
     }
     setTimeout(function () { snap('boot'); }, 3500);
-    setInterval(function () { snap('tick'); }, 8000);
+    var snapTimer = setInterval(function () {
+        if (expired()) { clearInterval(snapTimer); return; }
+        snap('tick');
+    }, 8000);
 
     /* 6. 网络不通时的角落小条（正常发得出去就不显示） ------------------- */
     setTimeout(function () {
@@ -13789,6 +14540,108 @@
             document.body.appendChild(d);
         } catch (e) { }
     }, 9000);
+
+    /* 7. v3.10.7 追加：把 3~9 秒的停顿抓到「具体归属」 -------------------
+       之前那个 longtask 观察器一条都没报过 —— 不是没有长任务，是这个
+       entry type 在当前 WebView2 里没生效（observe 抛错被 catch 吞了）。
+       换成 LoAF（long-animation-frame，Chromium 123+）：它把一帧拆成
+       scripts 各段耗时 + styleAndLayout + render，
+       「是脚本慢，还是样式/布局慢」一眼能分开。 */
+    var CAP = { loaf: false, longtask: false, event: false };
+    try { new PerformanceObserver(function () { }).observe({ type: 'long-animation-frame' }); CAP.loaf = true; } catch (e) { }
+    try { new PerformanceObserver(function () { }).observe({ entryTypes: ['longtask'] }); CAP.longtask = true; } catch (e) { }
+    try { new PerformanceObserver(function () { }).observe({ type: 'event', durationThreshold: 16 }); CAP.event = true; } catch (e) { }
+
+    try {
+        if (CAP.loaf) {
+            new PerformanceObserver(function (list) {
+                var es = list.getEntries();
+                for (var i = 0; i < es.length; i++) {
+                    var e = es[i];
+                    if (e.duration < 250) continue;
+                    var scripts = [], ss = e.scripts || [];
+                    for (var j = 0; j < ss.length && j < 6; j++) {
+                        var sc = ss[j];
+                        scripts.push(
+                            Math.round(sc.duration) + 'ms '
+                            + (sc.sourceFunctionName || sc.invoker || '?')
+                            + '@' + String(sc.sourceURL || '').split('/').filter(Boolean).slice(-2).join('/')
+                            + ':' + sc.sourceCharPosition
+                        );
+                    }
+                    var sl = 0, rd = 0;
+                    try {
+                        if (e.styleAndLayoutStart) sl = Math.round(e.startTime + e.duration - e.styleAndLayoutStart);
+                        if (e.renderStart) rd = Math.round(e.startTime + e.duration - e.renderStart);
+                    } catch (e3) { }
+                    push({
+                        tag: 'loaf', d: Math.round(e.duration),
+                        blk: Math.round(e.blockingDuration || 0),
+                        sl: sl, rd: rd, sc: scripts
+                    });
+                }
+            }).observe({ type: 'long-animation-frame', buffered: true });
+        }
+    } catch (e) { }
+
+    /* 7b. 看门狗：主线程真停住时，setInterval 自己也会迟到 ——
+       迟到的毫秒数就是停顿长度，配一行「最后的 console 输出」当路标。 */
+    (function () {
+        var last = now();
+        setInterval(function () {
+            if (expired()) return;
+            var t = now(), gap = t - last;
+            last = t;
+            if (gap > 700) push({ tag: 'gap', d: gap, last: (logs[logs.length - 1] || '(无)').slice(0, 90) });
+        }, 300);
+    })();
+
+    /* 7c. 保存请求的耗时与调用方。
+       ★ v3.10.9：把 JSON.stringify / Storage.setItem 那两个包装**删了**。
+         它们挂在最热的路径上（酒馆里 stringify 调用极多），用户反馈
+         「加了探针之后点按钮更卡」，先砍掉代价大的。这两个问题已经定完：
+         7.26MB 整包保存 + 保存后的 7~8 秒同步阻塞，来源是酒馆助手脚本。 */
+    (function () {
+        try {
+            var _fetch = window.fetch;
+            if (_fetch) {
+                window.fetch = function (u, o) {
+                    var url = String(u && u.url ? u.url : u);
+                    if (url.indexOf('/settings/save') < 0) return _fetch.apply(this, arguments);
+                    var t0 = performance.now();
+                    var blen = (o && o.body && o.body.length) || 0;
+                    /* ★ v3.10.8：把「谁在发这次保存」的调用栈留下来 */
+                    var stk = '';
+                    try {
+                        stk = String(new Error().stack || '').split('\n').slice(2, 6)
+                            .map(function (s) { return s.trim().replace(/^at\s+/, ''); })
+                            .join(' | ').slice(0, 240);
+                    } catch (e4) { }
+                    return _fetch.apply(this, arguments).then(function (res) {
+                        push({ tag: 'save', d: Math.round(performance.now() - t0), len: blen, st: res && res.status, stk: stk });
+                        return res;
+                    }, function (err) {
+                        push({ tag: 'save', d: Math.round(performance.now() - t0), len: blen, st: 'ERR', stk: stk });
+                        throw err;
+                    });
+                };
+            }
+        } catch (e) { }
+    })();
+
+    /* 8. v3.10.9：监听器计时那套**整段撤掉**了 -------------------------
+       它是 v3.10.8 加的，用来点名「save 之后那 7~8 秒是谁在跑」。
+       撤掉的原因有两个：
+         1) 用户反馈「加了探针之后点按钮更卡」—— 包了 emit/on/off 之后，
+            每个事件、每个监听器多两次 performance.now()，而且 off 只转发了
+            前两个参数，带 context/once 的注销会失败 → 监听器越积越多，
+            正好表现成「越点越卡」。这个风险不值得留。
+         2) 根因已经定完了：酒馆助手脚本每 15 秒整包保存 7.26MB，
+            保存后续体同步阻塞 7~8 秒。脚本已停用，不需要再点名。
+       现在只保留三样最轻的东西：LoAF（帧级拆分）、gap（看门狗）、save（保存次数）。
+
+*/
+    push({ tag: 'cap', v: CAP });
 
     console.log('[mf-diag] 探针启动，回传 ' + EP);
 })();
