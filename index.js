@@ -128,7 +128,7 @@
 
     if (window.__mfTavernSkin) return;              // 防重复执行
 
-    var VERSION = '3.13.0';
+    var VERSION = '3.13.1';
     var APP = window.__mfTavernSkin = { version: VERSION, modules: {} };
     var LOG = '[米白护眼]';
 
@@ -261,11 +261,22 @@
            v2.0.4 删掉了 —— 现在那个 <style> 装的是**皮肤自己**，
            disable 它正是「报纸 → 原版」那一帧的来源。别再加回来。 */
 
+        /* ★ v3.13.1：**不再把 <link> 挪到 head 末尾**。
+           旧版 `head.appendChild(node)` 在扩展刚被酒馆插入 head、样式表还在
+           下载解析时就执行 —— appendChild 等于「先摘除再插入」，那一帧
+           skin.css 整张失效：
+             · body.mf-tb-js 的长条胶囊没了 → 顶栏跳回酒馆原生
+             · .mf-ic::before{content:none} 也失效 → 图标先变原生字形
+           这正是主人报的「米色长条 → 过一会变回原生 → 才有图标」中间那一段。
+
+           挪位置的初衷只是「盖过主题自定义 CSS」（v2.x 时代）。但 v3.0.0 起
+           酒馆主题已被清空（pu.theme / theme_fallback 都置空），head 里没有
+           和皮肤抢顺序的东西；扩展 CSS 本来就是酒馆插在 head 里的。
+           → 挪动零收益、一帧失效实打实，直接去掉。 */
         function pinOnce() {
             if (pinned) return true;
             var node = findSkin();
             if (!node) return false;
-            if (head.lastElementChild !== node) head.appendChild(node);
             pinned = true;
             return true;
         }
@@ -2121,9 +2132,12 @@
            胶囊外观和 9 颗线条图标用纯 CSS 画进骨架，第一帧就是最终模样，
            不再"先原生、后你的"。
            · 图标 path 直接复用下面的 ICO，保证和 JS 注入的真 SVG 逐笔一致。
-           · 全部规则挂 body:not(.mf-tb-ready)：顶栏模块 apply() 一接管就加上
-             mf-tb-ready，预置整体退役，skin.css 第11节 + 真 SVG 无缝接班。
+           · 全部规则挂 body:not(.mf-tb-ready)，退役逻辑见 apply() 里的
+             maybeRetirePreset()（v3.13.1：不再"一接管就退役"，要等皮肤样式表
+             解析完 + 真 SVG 就位才退，避免中间露出原生顶栏 / 空白图标）。
              不用 mf-tb-js 做条件——那样会被 decorate() 提前合 class 废掉（旧坑）。
+           · mask 那条带 `:not(.mf-ic)`：一颗图标换了真 SVG 就立刻让位，
+             否则会两个图标叠着画。
            · 只对有 ICO 的 9 颗做 mask，第三方扩展的抽屉保留原生 FA 图标。 */
         try {
         (function () {
@@ -2139,7 +2153,13 @@
             p.push(B + "#top-settings-holder .drawer-icon{width:34px!important;height:34px!important;padding:0!important;display:flex!important;align-items:center!important;justify-content:center!important;border-radius:9px!important;color:var(--mf-ink)!important;opacity:.70!important}");
             Object.keys(ICO).forEach(function (k) {
                 var u = maskUrl(ICO[k]);
-                p.push(B + "#" + k + " .drawer-icon::before{content:''!important;background:currentColor!important;-webkit-mask-image:" + u + "!important;mask-image:" + u + "!important;-webkit-mask-position:center!important;mask-position:center!important;-webkit-mask-size:21px 21px!important;mask-size:21px 21px!important;-webkit-mask-repeat:no-repeat!important;mask-repeat:no-repeat!important}");
+                /* ★ v3.13.1：选择器加 `:not(.mf-ic)` —— 一颗图标一旦被
+                   decorate() 换成真 SVG（加了 mf-ic），预置的 mask 就必须立刻
+                   让位。否则预置（带 id，特异性压过 skin.css 的 .mf-ic 规则）
+                   会继续画一个 mask 图标，和真 SVG 并排出现两个图标。
+                   这样一来"预置 → 真图标"是**逐颗无缝切换**的，
+                   整体退役时也就没有"图标集体消失一下"的观感了。 */
+                p.push(B + "#" + k + " .drawer-icon:not(.mf-ic)::before{content:''!important;background:currentColor!important;-webkit-mask-image:" + u + "!important;mask-image:" + u + "!important;-webkit-mask-position:center!important;mask-position:center!important;-webkit-mask-size:21px 21px!important;mask-size:21px 21px!important;-webkit-mask-repeat:no-repeat!important;mask-repeat:no-repeat!important}");
             });
             window.__mfBootExtra = (window.__mfBootExtra || '') + p.join("");
         })();
@@ -2403,16 +2423,109 @@
             });
         }
 
+        /* ══ v3.13.1 首屏预置的退役时机 ══════════════════════════════════
+           旧逻辑：apply() 一跑就加 body.mf-tb-ready → 骨架里那段
+           `body:not(.mf-tb-ready) ...` 预置（胶囊外观 + 9 颗 mask 图标）
+           整体失效，改为只依赖 skin.css 第 11 节 + 真 SVG。
+
+           实测三个坑，正好拼成主人看到的四段闪：
+             ① settings.json 9MB 解析完 → 骨架才注入 → 之前是纯原生界面
+             ② 预置退役，但 skin.css 的 <link> 还在下载 / 刚被 appendChild
+                挪过位置 → 长条和图标一起掉 → 「变回原生」
+             ③ 酒馆启动时会重设 .drawer-icon 的内容（innerHTML），把我们
+                插的 SVG 清掉；而 holder 的 observer 是 childList 且
+                **不带 subtree**，收不到 drawer-icon 内部的变化 → SVG 再也
+                补不回来 → 「米色长条但没有图标」，一直等到第三方扩展往
+                顶栏插东西、holder 的 childList 变化才被动补上。
+
+           对策：预置不急着退。两个条件都满足才退 —— 皮肤样式表已解析 +
+           9 颗真 SVG 已就位。达成的那一瞬间直接切到最终形态，中间没有
+           「空白图标」也没有「原生顶栏」。15 秒兜底强制退役（万一用户把
+           皮肤关了，预置不能永远赖着不走）。 */
+        var presetRetired = false, presetClock = 0, presetPoll = null;
+
+        function skinSheetReady() {
+            var l = document.querySelector('link[rel="stylesheet"][href*="mf-tavern-skin"]');
+            if (!l || !l.sheet) return false;
+            try {
+                /* 读 cssRules.length 只回一个数字，不拷贝整张表 */
+                return (l.sheet.cssRules ? l.sheet.cssRules.length : 0) > 50;
+            } catch (e) { return true; }   /* 跨域读不到规则 → 当它是好的 */
+        }
+
+        function svgReadyN() {
+            if (!holder) return 0;
+            return holder.querySelectorAll('.drawer-icon.mf-ic > svg.mf-tb-svg').length;
+        }
+
+        function maybeRetirePreset() {
+            if (presetRetired) return;
+            if (document.body.classList.contains('mf-tb-ready')) { presetRetired = true; return; }
+            if (!presetClock) presetClock = Date.now();
+            var ok = skinSheetReady() && svgReadyN() >= 8;
+            var overtime = (Date.now() - presetClock) > 15000;
+            if (ok || overtime) {
+                document.body.classList.add('mf-tb-ready');
+                presetRetired = true;
+                console.log(LOG, '首屏预置退役（' + (ok ? '皮肤与图标已就位' : '15s 兜底') + '，' + (Date.now() - presetClock) + 'ms）');
+            }
+        }
+
+        /* 酒馆一重建 drawer-icon，我们的 SVG 就掉。盯着每一颗图标的 childList
+           （9 个非 subtree 观察器，DOM 变化量极小，跟 body/subtree 那种完全
+           不是一个量级），掉了就在 30ms 内补回去。 */
+        var iconObs = null, iconFixTimer = null;
+        function watchIcons() {
+            if (!holder) return;
+            if (!iconObs) {
+                iconObs = new MutationObserver(function (muts) {
+                    for (var i = 0; i < muts.length; i++) {
+                        var rem = muts[i].removedNodes || [];
+                        for (var j = 0; j < rem.length; j++) {
+                            var n = rem[j];
+                            if (n.nodeType === 1 && n.classList && n.classList.contains('mf-tb-svg')) {
+                                clearTimeout(iconFixTimer);
+                                iconFixTimer = setTimeout(function () {
+                                    try { decorate(); apply(); } catch (e) { }
+                                }, 30);
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+            var ics = holder.querySelectorAll('.drawer-icon');
+            for (var i = 0; i < ics.length; i++) {
+                var ic = ics[i];
+                if (ic.dataset.mfIcoWatch) continue;
+                ic.dataset.mfIcoWatch = '1';
+                try { iconObs.observe(ic, { childList: true }); } catch (e) { }
+            }
+        }
+
         /* ── 套状态 ─────────────────────────────────────────────────── */
         function apply() {
             if (!holder) return;
-            /* ★ v3.9.1：顶栏模块已接管 → 让骨架里的首屏预置样式整体退役，
-               由 skin.css 第11节 + JS 真 SVG 接班。加一次即可，永不移除：
-               · 还原原生时 mf-tb-js 被摘掉，但 mf-tb-ready 仍在 → 预置不复活，
-                 干净回到酒馆原生。
-               · 预置规则全挂 body:not(.mf-tb-ready)，加上后整段立即失效。 */
-            if (!document.body.classList.contains('mf-tb-ready')) {
-                document.body.classList.add('mf-tb-ready');
+            /* ★ v3.13.1：SVG 不够就先补一轮，再决定预置能不能退。
+               不等 observer 的 80ms 防抖 —— 那 80ms 就是「长条没图标」的观感。 */
+            if (!presetRetired && svgReadyN() < 8) {
+                try { decorate(); } catch (e) { }
+            }
+            watchIcons();
+            maybeRetirePreset();
+
+            /* 没退役之前每 200ms 自查一次：酒馆重设图标、皮肤表解析完这些
+               都不一定会动 holder 的 childList，光靠 observer 会一直等到
+               15s 兜底才切。13 秒那段就是主人说的「过一会」。
+               ★ 只做「补 SVG + 判退役」两件轻活，不跑整段 apply ——
+                 apply 里挂着字号/留白那些，200ms 一次没必要。 */
+            if (!presetRetired && !presetPoll) {
+                presetPoll = setInterval(function () {
+                    if (presetRetired) { clearInterval(presetPoll); presetPoll = null; return; }
+                    try { if (svgReadyN() < 8) decorate(); } catch (e) { }
+                    maybeRetirePreset();
+                    if (presetRetired) { clearInterval(presetPoll); presetPoll = null; }
+                }, 200);
             }
             /* 这两个 class 是第 11 节全部规则的总开关，挂在 body 上。
                值没变时连 toggle 都别调 —— 一旦 body 的 class 被写成一样的内容，
