@@ -7322,3 +7322,24 @@ body.mf-tb-js #top-settings-holder .drawer-icon { cursor: pointer !important; }
 body.mf-tb-js.mf-tb-col #mf-tb-orb { display:none !important; }
 /* 吸附时球本体隐藏由 JS 行内 display:none 控制；这里只兜底样式 */
 body.mf-orb-docked #naw-fab { display:none !important; }
+
+/* ── v3.13.2 关于页 · 首帧骨架自检 ── */
+#mf-tb-mgmt .mf-boot-line { display:flex; align-items:center; gap:7px; font-size:12px; color:var(--d-ink); padding:2px 0 6px; }
+#mf-tb-mgmt .mf-boot-v {
+  font-family:var(--d-mono); font-size:10.5px; font-weight:700; letter-spacing:.02em;
+  padding:2px 8px; border-radius:20px; border:1px solid var(--d-line2);
+  background:rgba(168,132,63,.10); color:var(--d-gold-dk);
+}
+#mf-tb-mgmt .mf-boot-v.on { color:#4a6b45; background:rgba(125,138,111,.14); border-color:rgba(125,138,111,.36); }
+#mf-tb-mgmt .mf-boot-v.off { color:var(--d-red); background:rgba(156,38,38,.10); border-color:rgba(156,38,38,.30); }
+#mf-tb-mgmt .mf-boot-hint { font-size:10.5px; line-height:1.72; color:var(--d-ink2); padding-bottom:4px; }
+#mf-tb-mgmt .mf-boot-hint[hidden] { display:none !important; }
+#mf-tb-mgmt .mf-boot-hint b { color:var(--d-red); font-weight:600; }
+#mf-tb-mgmt .mf-boot-copy {
+  display:block; margin-top:7px; font:inherit; font-size:10.5px; line-height:1.4;
+  padding:6px 12px !important; margin-left:0 !important; border-radius:7px; width:auto !important;
+  border:1px solid var(--d-gold-dk) !important;
+  background:linear-gradient(180deg,var(--d-red-lt),var(--d-red-dk)) !important;
+  color:#fff3e4 !important; box-shadow:inset 0 1px 0 rgba(255,255,255,.2) !important; cursor:pointer;
+}
+#mf-tb-mgmt .mf-boot-copy:hover { filter:brightness(1.08); }

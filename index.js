@@ -128,7 +128,7 @@
 
     if (window.__mfTavernSkin) return;              // 防重复执行
 
-    var VERSION = '3.13.1';
+    var VERSION = '3.13.2';
     var APP = window.__mfTavernSkin = { version: VERSION, modules: {} };
     var LOG = '[米白护眼]';
 
@@ -295,6 +295,14 @@
            appendChild + disable 主题，正是「过一会…再过一会」的节奏来源。 */
         pinOnce();
         applyLinkState();
+
+        /* ★ v3.13.2：boot.css 现在由 data/_css/user.css 的 @import 直接提供，
+           页面第一帧就生效 —— 但它读不了 localStorage，不知道皮肤开关。
+           皮肤被关掉时必须让预置退役，否则「关掉皮肤」这个开关就成了摆设：
+           加 mf-tb-ready 后，boot.css 里所有 body:not(.mf-tb-ready) 规则失效。 */
+        if (!skinWanted()) {
+            try { document.body.classList.add('mf-tb-ready'); } catch (e) { }
+        }
 
         /* 扩展重载时酒馆会重建 <link>，新节点 disabled 默认 false，
            重套一次开关。不挪主题、不 disable，所以没有中间态。 */
@@ -2910,6 +2918,11 @@
                 '<div class="mf-page" data-p="about" hidden>' +
                 '<div class="mf-mg-sec mf-sec-top"><span class="mf-mg-sec-t">版本</span></div>' +
                 '<div class="mf-about-line">米白皮肤 <b>' + VERSION + '</b></div>' +
+                /* v3.13.2 首帧骨架自检：桌面端第一次装好后，user.css 里那行
+                   @import 是否真的写进去了 —— 只有它能让第一帧就是米白。 */
+                '<div class="mf-mg-sec"><span class="mf-mg-sec-t">启动</span></div>' +
+                '<div class="mf-about-line mf-boot-line" id="mf-boot-line">首帧骨架 <b class="mf-boot-v">—</b></div>' +
+                '<div class="mf-mg-hint mf-boot-hint" id="mf-boot-hint"></div>' +
                 '<div class="mf-upd" id="mf-upd">' +
                 '<button type="button" class="mf-upd-toggle" data-a="update">检查更新 ↻</button>' +
                 '</div>' +
@@ -2944,7 +2957,7 @@
                         if (ab) window.__mfActRender(ab, ab.getAttribute('data-mode') || 'day');
                     }
                     if (t === 'menu') renderMenuGroups();
-                    if (t === 'about' && typeof window.__mfActiveRefresh === 'function') window.__mfActiveRefresh();
+                    if (t === 'about') renderBootLine();
                     position();
                     return;
                 }
@@ -3036,7 +3049,7 @@
                     /* v3.8.0：两道确认。第一步只打开信息弹窗（读线上版本 + 仓库
                        CHANGELOG.json）；在弹窗里点「更新」才调 runUpdate() 真正更新。 */
                     openUpdateModal();
-                } else if (a === 'reset') {                } else if (a === 'reset') {
+                } else if (a === 'reset') {
                     hidden = {};
                     wr(KEY_HID, '[]');
                     wr(KEY_DLG, 'dash');
@@ -3045,6 +3058,8 @@
                     applyInk(true);
                     apply();
                     buildList();
+                } else if (a === 'boot-copy') {
+                    copyBootLine();
                 } else if (a === 'native') {
                     setOn(!isOn());
                 } else if (a === 'done') {
@@ -3107,6 +3122,95 @@
             panel.style.left = Math.min(Math.max(8, left), maxL) + 'px';
         }
 
+        /* ── v3.13.2 首帧骨架自检 ──────────────────────────────────────
+           目标：判断 data/_css/user.css 里那行 @import 在不在、加载成不成。
+           那是唯一能让「第一帧就是米白」的入口 —— 它在 <head> 里是
+           最后一个静态样式表，早于酒馆解析 settings、早于任何扩展脚本。
+
+           · 不用 performance 资源列表判：buffer 只有 250 条，启动早期的
+             记录会被后来的请求挤掉，会误报「没配」。
+           · 读 styleSheets 的 cssRules 更准：user.css 与页面同源，
+             @import 以 CSSImportRule(type=3) 出现；加载成功时 styleSheet 非空。
+           · 状态：on 已生效 / off user.css 在但没那行 / stale 有行但没加载
+             成功（路径错或文件没了）/ unknown 读不到 user.css。 */
+        var BOOT_IMPORT_LINE = '@import url("/scripts/extensions/third-party/mf-tavern-skin/boot.css");';
+
+        function bootState() {
+            try {
+                var ss = document.styleSheets;
+                for (var i = 0; i < ss.length; i++) {
+                    var sh = ss[i];
+                    var href = sh.href || '';
+                    if (href.indexOf('user.css') < 0) continue;
+                    var rs;
+                    try { rs = sh.cssRules; } catch (e) { continue; }
+                    if (!rs) continue;
+                    for (var j = 0; j < rs.length; j++) {
+                        var r = rs[j];
+                        if (r.type !== 3) continue;              /* 3 = CSSRule.IMPORT_RULE */
+                        if ((r.href || '').indexOf('boot.css') < 0) continue;
+                        var ok = false;
+                        try { ok = !!(r.styleSheet && r.styleSheet.cssRules && r.styleSheet.cssRules.length > 0); } catch (e) { }
+                        return ok ? 'on' : 'stale';
+                    }
+                    return 'off';   /* user.css 找到了，但里面没有那行 @import */
+                }
+            } catch (e) { }
+            return 'unknown';
+        }
+
+        function renderBootLine() {
+            var line = document.getElementById('mf-boot-line');
+            if (!line) return;
+            var v = line.querySelector('.mf-boot-v');
+            var hint = document.getElementById('mf-boot-hint');
+            if (!v || !hint) return;
+            var st = bootState();
+            if (st === 'on') {
+                v.textContent = '已生效';
+                v.className = 'mf-boot-v on';
+                hint.textContent = '开机第一帧就是米白配色 + 胶囊顶栏，不再先闪一下原生界面。';
+                hint.hidden = false;
+            } else if (st === 'off') {
+                v.textContent = '未配置';
+                v.className = 'mf-boot-v off';
+                hint.innerHTML = '还没接上。<b>data/_css/user.css</b> 里加一行就能让启动秒变米白' +
+                    '（只加一次，以后插件更新自动跟着变）：' +
+                    '<button type="button" class="mf-boot-copy" data-a="boot-copy">复制那一行</button>';
+                hint.hidden = false;
+            } else if (st === 'stale') {
+                v.textContent = '加载失败';
+                v.className = 'mf-boot-v off';
+                hint.innerHTML = 'user.css 里那行 @import 指向的 boot.css 没取到 —— ' +
+                    '确认插件目录里有 boot.css（v3.13.2 起自带），或点下面重新复制：' +
+                    '<button type="button" class="mf-boot-copy" data-a="boot-copy">复制那一行</button>';
+                hint.hidden = false;
+            } else {
+                v.textContent = '—';
+                v.className = 'mf-boot-v';
+                hint.textContent = '读不到酒馆的 user.css（这条只在桌面端有意义，手机端看不到数据目录）。';
+                hint.hidden = false;
+            }
+        }
+
+        function copyBootLine() {
+            var done = function (ok) {
+                var hint = document.getElementById('mf-boot-hint');
+                if (!hint) return;
+                var keep = hint.innerHTML;
+                var t = document.createElement('div');
+                t.style.cssText = 'margin-top:6px;color:#9c2626;font-weight:700';
+                t.textContent = ok ? '已复制，粘到 data/_css/user.css 最上面即可。' : '复制失败，手动抄这一行：' + BOOT_IMPORT_LINE;
+                hint.appendChild(t);
+                setTimeout(function () { try { if (t.parentNode) t.parentNode.removeChild(t); } catch (e) { } }, 6000);
+            };
+            try {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    navigator.clipboard.writeText(BOOT_IMPORT_LINE).then(function () { done(true); }, function () { done(false); });
+                } else { done(false); }
+            } catch (e) { done(false); }
+        }
+
         function openPanel() {
             ensurePanel();
             buildList();
@@ -3119,6 +3223,7 @@
             if (ab && typeof window.__mfActRender === 'function') window.__mfActRender(ab, ab.getAttribute('data-mode') || 'day');
             renderMenuGroups();
             syncOrbSw();
+            renderBootLine();
             position();
             panel.classList.add('on');
         }
