@@ -128,7 +128,7 @@
 
     if (window.__mfTavernSkin) return;              // 防重复执行
 
-    var VERSION = '3.12.4';
+    var VERSION = '3.13.0';
     var APP = window.__mfTavernSkin = { version: VERSION, modules: {} };
     var LOG = '[米白护眼]';
 
@@ -2050,6 +2050,9 @@
         /* ★ v3.6.1：换键名让旧存档（主人之前选的 red）自然失效 → 回到默认黑字。
            这样不用去碰浏览器 localStorage 里的旧值，也不影响以后随时再切彩色。 */
         var KEY_INK = 'mf_ink_color_v2';
+        /* v3.13.0：菜单整理（魔法棒 / 四横）+ 悬浮球吸附 */
+        var KEY_MENU_HID = 'mf_menu_hidden';
+        var KEY_ORB_DOCK = 'mf_orb_dock';
         var INK_COLORS = [
             { k: 'black', s: '黑', t: '默认黑字' },
             { k: 'red',   s: '红', t: '深红字' },
@@ -2586,75 +2589,298 @@
             }
         }
 
+        /* ══ v3.13.0 菜单整理：运行时读取魔法棒 / 四横 ════════════════
+           照砚台 inventory.js 的做法：从 #extensionsMenu（魔法棒）和
+           #options（四横）现读 DOM，key 用 id / data-i18n / 文案。
+           隐藏只加一个 class（mf-menu-hidden），CSS 里 display:none —— 
+           不删节点、不动酒馆自己的事件，卸载扩展后自己会消失。 */
+        var menuHidden = {};
+        (function () {
+            var raw = rd(KEY_MENU_HID);
+            if (raw) { try { JSON.parse(raw).forEach(function (k) { menuHidden[k] = 1; }); } catch (e) { } }
+        })();
+        /* 默认收起：内置容器项 + 四横里的开关项（照砚台默认） */
+        var WAND_INNER = /素材|表情|生图|语音|二维码|翻译|字幕|总结|容器|asset|expression|image|qrcode|translat|subtitle|summary/i;
+        var OPTS_SWITCH = /作者注释|CFG|Token|概率|群聊|帮答|annotation|token|group/i;
+        function menuKeyOf(el, scope) {
+            if (el.id) return 'id:' + el.id;
+            var sub = el.querySelector('[data-i18n]');
+            var t = el.getAttribute('data-i18n') || (sub ? sub.getAttribute('data-i18n') : '');
+            if (t) return scope + ':i18n:' + t;
+            var s = el.textContent || '';
+            s = String(s).replace(/\s+/g, ' ').trim().slice(0, 40);
+            return scope + ':' + s;
+        }
+        function labelOf(el) {
+            var sp = el.querySelector('span');
+            var s = (sp ? sp.textContent : (el.textContent || el.title || ''));
+            return String(s).replace(/\s+/g, ' ').trim().slice(0, 60) || '(未命名)';
+        }
+        /* 读两类菜单，返回 [{key,label,el,scope,inner}] */
+        function readMenuItems() {
+            var out = [];
+            var wand = document.getElementById('extensionsMenu');
+            if (wand) {
+                [].forEach.call(wand.children, function (outer) {
+                    if (/^(SCRIPT|STYLE|HR|INPUT|TEXTAREA|SELECT)$/.test(outer.tagName)) return;
+                    var rows = outer.classList.contains('extension_container') ? [].slice.call(outer.children) : [outer];
+                    rows.forEach(function (el) {
+                        if (/^(SCRIPT|STYLE|HR|INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) return;
+                        if (!String(el.textContent || '').trim() && !el.title) return;
+                        out.push({ key: menuKeyOf(el, 'wand'), label: labelOf(el), el: el,
+                            scope: 'wand', inner: WAND_INNER.test(labelOf(el)) });
+                    });
+                });
+            }
+            var opts = document.getElementById('options');
+            if (opts) {
+                [].forEach.call(opts.querySelectorAll('a,button,.list-group-item,[role="menuitem"],label'), function (el) {
+                    if (!String(el.textContent || '').trim()) return;
+                    out.push({ key: menuKeyOf(el, 'opts'), label: labelOf(el), el: el,
+                        scope: 'opts', inner: OPTS_SWITCH.test(labelOf(el)) });
+                });
+            }
+            return out;
+        }
+        var menuItems = [];
+        function applyMenuHide() {
+            /* 懒加载：面板还没打开过、但存档里有隐藏项时，也能就地恢复隐藏 */
+            if (!menuItems.length) menuItems = readMenuItems();
+            menuItems.forEach(function (it) {
+                try { it.el.classList.toggle('mf-menu-hidden', !!menuHidden[it.key]); } catch (e) { }
+            });
+        }
+        /* ★ 刷新后即使没开面板，隐藏也要生效：延迟读一次 + 点菜单按钮时重读。
+           用 click 捕获且只对菜单按钮响应（不用 body subtree observer，那是性能红线）。 */
+        function bootMenuHide() {
+            if (!Object.keys(menuHidden).length) return;   /* 没有隐藏项就别扫 DOM */
+            menuItems = readMenuItems();
+            applyMenuHide();
+        }
+        setTimeout(bootMenuHide, 1500);
+        try {
+            document.addEventListener('click', function (e) {
+                if (e.target && e.target.closest &&
+                    e.target.closest('#extensionsMenuButton,#options-button,#extensions-settings-button,#top-settings-holder')) {
+                    setTimeout(bootMenuHide, 0);
+                }
+            }, true);
+        } catch (e) { }
+        function ensureMenuDefault() {
+            /* 首次（存档没有这个 key）按规则收一批，然后立刻落盘，之后完全听用户的 */
+            if (rd(KEY_MENU_HID) != null) return;
+            menuItems.forEach(function (it) { if (it.inner) menuHidden[it.key] = 1; });
+            wr(KEY_MENU_HID, JSON.stringify(Object.keys(menuHidden)));
+        }
+        function renderMenuGroups() {
+            menuItems = readMenuItems();
+            ensureMenuDefault();
+            applyMenuHide();
+            var host = document.getElementById('mf-menu-groups');
+            if (!host) return;
+            var wand = menuItems.filter(function (x) { return x.scope === 'wand'; });
+            var opts = menuItems.filter(function (x) { return x.scope === 'opts'; });
+            function group(title, arr) {
+                var on = arr.filter(function (x) { return !menuHidden[x.key]; }).length;
+                var h = '<div class="mf-menu-fold' + (arr.length ? '' : ' open') + '">' +
+                    '<div class="mf-mg-hint"><span class="mf-grow">' + title + '</span>' +
+                    '<span class="mf-fold-cnt">' + on + ' / ' + arr.length + '</span>' +
+                    '<span class="mf-fold-ar">▾</span></div><div class="mf-fold-body">';
+                if (!arr.length) h += '<div class="mf-mg-hint">（酒馆里暂时没读到这一组菜单）</div>';
+                arr.forEach(function (it) {
+                    h += '<div class="mf-fold-row"><span class="mf-grow" title="' +
+                        String(it.label).replace(/"/g, '&quot;') + '">' + String(it.label).replace(/[<>&]/g, '') + '</span>' +
+                        '<button type="button" class="mf-menu-sw" role="switch" data-k="' +
+                        String(it.key).replace(/"/g, '&quot;') + '" aria-checked="' + (menuHidden[it.key] ? 'false' : 'true') + '"></button></div>';
+                });
+                return h + '</div></div>';
+            }
+            host.innerHTML = group('魔法棒菜单', wand) + group('四横菜单', opts);
+            var st = document.getElementById('mf-menu-stat');
+            if (st) st.textContent = '露出 ' + (wand.filter(function (x) { return !menuHidden[x.key]; }).length +
+                opts.filter(function (x) { return !menuHidden[x.key]; }).length) + ' 项';
+        }
+
+        /* ══ v3.13.0 悬浮球吸附 ══════════════════════════════════════
+           #naw-fab 属于 NAI 的 IIFE，够不着它的变量。约定 window 通道：
+           window.__mfOrbDock(on,persist) 由 NAI 模块实现（藏球/落盘/定位胶囊）；
+           这里只管开关 UI 和初始同步。 */
+        function syncOrbSw() {
+            var sw = document.getElementById('mf-orb-sw');
+            if (!sw) return;
+            var on = rd(KEY_ORB_DOCK) === '1';
+            sw.setAttribute('aria-checked', on ? 'true' : 'false');
+        }
+        function applyOrbAtBoot() {
+            var on = rd(KEY_ORB_DOCK) === '1';
+            if (on && typeof window.__mfOrbDock === 'function') {
+                try { window.__mfOrbDock(true, false); } catch (e) { }
+            }
+            syncOrbSw();
+        }
+
         /* ── 管理面板 ───────────────────────────────────────────────── */
         function ensurePanel() {
             if (panel) return panel;
             panel = document.createElement('div');
             panel.id = 'mf-tb-mgmt';
+            /* ★ v3.13.0：四页签（外观 / 阅读 / 菜单 / 关于）。
+               旧版把 14 颗 chip + 字号 + 留白 + 活跃时长 + 按钮列表全平铺在
+               302px 的框里，从上滚到底，很乱。现在每页只放一类。
+               ★ 所有旧 data-a 动作名一字不改，下面的事件委托照常接。 */
             panel.innerHTML =
-                '<div class="mf-mg-head"><b>顶栏设置</b><span class="mf-mg-cnt"></span></div>' +
-                '<div class="mf-mg-hint">长按 / 右键任意图标可以直接收走它。这里列的是全部按钮——关掉的也能在这儿放回来。</div>' +
+                '<button type="button" class="mf-mg-close" data-a="done" title="关闭">✕</button>' +
+                '<div class="mf-tabs" id="mf-tabs">' +
+                '<button type="button" data-t="look">外观</button>' +
+                '<button type="button" data-t="read" class="on">阅读</button>' +
+                '<button type="button" data-t="menu">菜单</button>' +
+                '<button type="button" data-t="about">关于</button>' +
+                '</div>' +
+                '<div class="mf-pages">' +
+
+                /* ── 外观 ── */
+                '<div class="mf-page" data-p="look" hidden>' +
+                '<div class="mf-mg-head"><b>顶栏图标</b><span class="mf-mg-cnt"></span></div>' +
+                '<div class="mf-mg-hint">长按 / 右键任意图标可直接收走它。关掉的也能在这儿放回来。</div>' +
                 '<div class="mf-mg-list"></div>' +
-                /* v1.6.0 正文字号：放在列表下面、按钮上面。
-                   ★ 别塞进 .mf-mg-list —— 那是个 flex:1 + overflow:auto 的
-                     滚动区，十颗按钮一多，字号那行就被滚没了。 */
-                '<div class="mf-mg-sec">' +
-                '<span class="mf-mg-sec-t">正文字号</span>' +
+                '<div class="mf-mg-sec"><span class="mf-mg-sec-t">对话框</span>' +
+                '<div class="mf-dlg-chips">' +
+                DLG_STYLES.map(function (d) {
+                    return '<button type="button" class="mf-dlg-chip" data-dlg="' + d.k +
+                        '" title="' + d.t + '">' + d.s + '</button>';
+                }).join('') + '</div></div>' +
+                '<div class="mf-mg-sec"><span class="mf-mg-sec-t">字色</span>' +
+                '<div class="mf-dlg-chips">' +
+                INK_COLORS.map(function (c) {
+                    return '<button type="button" class="mf-dlg-chip mf-ink-chip" data-ink="' + c.k +
+                        '" title="' + c.t + '">' + c.s + '</button>';
+                }).join('') + '</div></div>' +
+                '</div>' +
+
+                /* ── 阅读 ── */
+                '<div class="mf-page" data-p="read">' +
+                '<div class="mf-mg-sec mf-sec-top"><span class="mf-mg-sec-t">正文字号</span>' +
                 '<div class="mf-fs">' +
                 '<button type="button" data-a="fs-" title="正文小一点">A−</button>' +
                 '<span class="mf-fs-v" data-a="fs0" title="点击恢复 100%"></span>' +
                 '<button type="button" data-a="fs+" title="正文大一点">A+</button>' +
                 '</div></div>' +
-                /* v1.9.2 左右留白：和字号同一套控件，只是单位换成 %
-                   （见 applyPad 注释：px 在大小屏上表现差太多） */
-                '<div class="mf-mg-sec">' +
-                '<span class="mf-mg-sec-t">左右留白</span>' +
+                '<div class="mf-mg-sec"><span class="mf-mg-sec-t">左右留白</span>' +
                 '<div class="mf-fs">' +
                 '<button type="button" data-a="pad-" title="正文靠近两边">−</button>' +
                 '<span class="mf-fs-v mf-pad-v" data-a="pad0" title="点击恢复默认 3.5%"></span>' +
                 '<button type="button" data-a="pad+" title="正文离两边远一点">+</button>' +
                 '</div></div>' +
-                /* v3.4.0 对话框样式：14 颗小 chip，点一下立刻生效（不用刷新）。
-                   外观和字号/留白同一套按钮，当前选中的金色高亮。
-                   金色系 8 个 + 金红搭配 6 个，默认「虚」。 */
-                '<div class="mf-mg-sec">' +
-                '<span class="mf-mg-sec-t">对话框</span>' +
-                '<div class="mf-dlg-chips">' +
-                DLG_STYLES.map(function (d) {
-                    return '<button type="button" class="mf-dlg-chip" data-dlg="' + d.k +
-                        '" title="' + d.t + '">' + d.s + '</button>';
-                }).join('') +
-                '</div></div>' +
-                /* v3.6.0 台词字色：和样式独立的一行 4 颗 chip，默认「黑」。
-                   只染台词（q/blockquote）里的字，旁白不变。 */
-                '<div class="mf-mg-sec">' +
-                '<span class="mf-mg-sec-t">字色</span>' +
-                '<div class="mf-dlg-chips">' +
-                INK_COLORS.map(function (c) {
-                    return '<button type="button" class="mf-dlg-chip mf-ink-chip" data-ink="' + c.k +
-                        '" title="' + c.t + '">' + c.s + '</button>';
-                }).join('') +
-                '</div></div>' +
-                '<div class="mf-mg-sec">' +
-                '<span class="mf-mg-sec-t">活跃时长</span>' +
+                '<div class="mf-mg-sec"><span class="mf-mg-sec-t">活跃时长</span>' +
                 '<div class="mf-fs">' +
                 '<span class="mf-fs-v" id="mf-act-v" title="只记本地，不写设置">—</span>' +
                 '<button type="button" class="mf-fs-w" data-a="act-list" title="按角色看时长">明细</button>' +
                 '<button type="button" class="mf-fs-w" data-a="act-clear" title="清空统计">清零</button>' +
                 '</div></div>' +
-                '<div class="mf-act-box" id="mf-act-box" data-mode="day" hidden></div>' +
+                /* 图表默认就展开：主人要「阅读页直接看活跃时长图表」 */
+                '<div class="mf-act-box" id="mf-act-box" data-mode="day"></div>' +
+                '</div>' +
+
+                /* ── 菜单 ── */
+                '<div class="mf-page" data-p="menu" hidden>' +
+                '<div class="mf-mg-sec mf-sec-top"><span class="mf-mg-sec-t">悬浮球</span>' +
+                '<button type="button" class="mf-mg-sw" id="mf-orb-sw" role="switch" aria-checked="false" data-a="orb-dock" title="把正文配图球吸进顶栏"></button></div>' +
+                '<div class="mf-mg-hint">吸进顶栏后，球不再浮在正文上挡字——变成胶囊最右一颗（带红点）。顶栏折叠时它跟着收起，折回来又出现。</div>' +
+                '<div class="mf-mg-sec"><span class="mf-mg-sec-t">菜单整理</span>' +
+                '<span class="mf-mg-mini" id="mf-menu-stat"></span></div>' +
+                '<div class="mf-menu-groups" id="mf-menu-groups"></div>' +
+                '<div class="mf-mg-foot"><span class="mf-grow"></span>' +
+                '<button type="button" data-a="menu-reset">菜单恢复默认</button></div>' +
+                '</div>' +
+
+                /* ── 关于 ── */
+                '<div class="mf-page" data-p="about" hidden>' +
+                '<div class="mf-mg-sec mf-sec-top"><span class="mf-mg-sec-t">版本</span></div>' +
+                '<div class="mf-about-line">米白皮肤 <b>' + VERSION + '</b></div>' +
                 '<div class="mf-upd" id="mf-upd">' +
                 '<button type="button" class="mf-upd-toggle" data-a="update">检查更新 ↻</button>' +
                 '</div>' +
-                '<div class="mf-mg-foot"><span class="mf-grow"></span>' +
-                '<button type="button" data-a="reset">全部恢复</button>' +
+                '<div class="mf-mg-sec"><span class="mf-mg-sec-t">恢复</span></div>' +
+                '<div class="mf-about-btns">' +
+                '<button type="button" data-a="reset">全部设置恢复默认</button>' +
                 '<button type="button" data-a="native">还原原生顶栏</button>' +
-                '<button type="button" data-a="done">完成</button></div>';
+                '</div>' +
+                '</div>' +
+
+                '</div>' + /* /mf-pages */
+                '<div class="mf-mg-foot mf-foot-global"><span class="mf-grow"></span>' +
+                '<button type="button" class="mf-done" data-a="done">完成</button></div>';
             document.body.appendChild(panel);
 
             panel.addEventListener('click', function (e) {
                 e.stopPropagation();
-                var sw = e.target.closest('.mf-mg-sw');
+
+                /* v3.13.0 页签 */
+                var tab = e.target.closest('#mf-tabs button[data-t]');
+                if (tab) {
+                    var t = tab.getAttribute('data-t');
+                    [].forEach.call(panel.querySelectorAll('#mf-tabs button'), function (b) {
+                        b.classList.toggle('on', b === tab);
+                    });
+                    [].forEach.call(panel.querySelectorAll('.mf-page'), function (p) {
+                        p.hidden = p.getAttribute('data-p') !== t;
+                    });
+                    panel.setAttribute('data-tab', t);
+                    if (t === 'read' && typeof window.__mfActRender === 'function') {
+                        var ab = document.getElementById('mf-act-box');
+                        if (ab) window.__mfActRender(ab, ab.getAttribute('data-mode') || 'day');
+                    }
+                    if (t === 'menu') renderMenuGroups();
+                    if (t === 'about' && typeof window.__mfActiveRefresh === 'function') window.__mfActiveRefresh();
+                    position();
+                    return;
+                }
+
+                /* v3.13.0 折叠组头 */
+                var fh = e.target.closest('.mf-menu-fold > .mf-mg-hint');
+                if (fh) { fh.parentNode.classList.toggle('open'); return; }
+
+                /* v3.13.0 菜单项开关（运行时读取的项） */
+                var msw = e.target.closest('.mf-menu-sw');
+                if (msw) {
+                    var mk = msw.getAttribute('data-k');
+                    var mh = menuHidden;
+                    if (mh[mk]) delete mh[mk]; else mh[mk] = 1;
+                    wr(KEY_MENU_HID, JSON.stringify(Object.keys(mh)));
+                    applyMenuHide();
+                    renderMenuGroups();
+                    return;
+                }
+
+                /* v3.13.0 悬浮球吸附 */
+                if (e.target.closest('[data-a="orb-dock"]')) {
+                    var orbSw = document.getElementById('mf-orb-sw');
+                    var on = orbSw.getAttribute('aria-checked') !== 'true';
+                    wr(KEY_ORB_DOCK, on ? '1' : '0');
+                    if (typeof window.__mfOrbDock === 'function') window.__mfOrbDock(on, true);
+                    syncOrbSw();
+                    return;
+                }
+                if (e.target.closest('[data-a="menu-reset"]')) {
+                    /* 恢复默认：重新按规则收起内置容器 / 四横开关项 */
+                    var fresh = {};
+                    menuItems.forEach(function (it) { if (it.inner) fresh[it.key] = 1; });
+                    menuHidden = fresh;
+                    wr(KEY_MENU_HID, JSON.stringify(Object.keys(fresh)));
+                    applyMenuHide();
+                    renderMenuGroups();
+                    return;
+                }
+                if (e.target.closest('[data-a="act-sleep"]')) {
+                    var sl = e.target.closest('.mf-act-box').querySelector('.mf-act-sleep');
+                    if (sl) sl.classList.toggle('open');
+                    var mr = e.target.closest('.mf-act-more');
+                    if (mr) mr.classList.toggle('open');
+                    return;
+                }
+
+                /* 顶栏图标开关（旧行为，data-k） */
+                var sw = e.target.closest('.mf-mg-sw[data-k]');
                 if (sw) {
                     var k = sw.getAttribute('data-k');
                     if (hidden[k]) delete hidden[k]; else hidden[k] = 1;
@@ -2676,15 +2902,10 @@
                 if (!b) return;
                 var a = b.getAttribute('data-a') || 'fs0';
                 if (a === 'act-list') {
+                    /* v3.13.0：图表常驻阅读页，这个按钮改成「刷新」 */
                     var box = document.getElementById('mf-act-box');
-                    if (box) {
-                        if (box.hidden) {
-                            box.hidden = false;
-                            if (typeof window.__mfActRender === 'function') window.__mfActRender(box, box.getAttribute('data-mode') || 'day');
-                        } else {
-                            box.hidden = true;
-                            box.innerHTML = '';   /* 关掉就清空，不留 DOM */
-                        }
+                    if (box && typeof window.__mfActRender === 'function') {
+                        window.__mfActRender(box, box.getAttribute('data-mode') || 'day');
                     }
                     return;
                 }
@@ -2780,6 +3001,11 @@
             applyPad();
             applyInk();
             if (typeof window.__mfActiveRefresh === 'function') window.__mfActiveRefresh();
+            /* v3.13.0：图表常驻展开 + 菜单组 + 悬浮球开关同步 */
+            var ab = document.getElementById('mf-act-box');
+            if (ab && typeof window.__mfActRender === 'function') window.__mfActRender(ab, ab.getAttribute('data-mode') || 'day');
+            renderMenuGroups();
+            syncOrbSw();
             position();
             panel.classList.add('on');
         }
@@ -3331,6 +3557,8 @@
 
             step('decorate', decorate);
             step('apply', apply);
+            /* v3.13.0：吸附状态在启动时恢复一次（NAI 模块可能比顶栏晚建球） */
+            step('orbBoot', applyOrbAtBoot);
             return true;
         }
 
@@ -12022,6 +12250,58 @@
         document.body.appendChild(prog);
 
         bindShell(fab, mini, overlay, modal);
+
+        /* ═════════ v3.13.0 悬浮球吸附进顶栏 ═════════════════════════
+           球（#naw-fab）是本 IIFE 建的，顶栏模块够不着。约定 window 通道
+           __mfOrbDock(on,persist)：
+             · on  → 球本体藏起来；在 #top-settings-holder 里插一颗 .mf-tb-orb，
+                    点它 = fab.click()（复用 bindShell 已绑定的开面板逻辑）
+             · off → 删掉那颗图标，球本体恢复
+           顶栏折叠（body.mf-tb-col）时，holder 里的非 .mf-tb-tg 会被 CSS
+           收起来，orb 一样跟着消失 —— 正是主人要的「折叠就看不见」。 */
+        var ORB_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ' +
+            'stroke-linecap="round" stroke-linejoin="round"><rect x="3.4" y="3.4" width="17.2" height="17.2" rx="3.4"/>' +
+            '<circle cx="8.6" cy="8.6" r="1.5"/><path d="M20.6 15.2l-4.8-4.8L5.2 21"/></svg>';
+        function dockedOrb() { return document.getElementById('mf-tb-orb'); }
+        function ensureDockedOrb() {
+            var o = dockedOrb();
+            if (o) return o;
+            var holder = byId('top-settings-holder');
+            if (!holder) return null;
+            o = document.createElement('div');
+            o.id = 'mf-tb-orb';
+            o.className = 'mf-tb-orb';
+            o.title = '正文配图（已吸进顶栏）';
+            o.innerHTML = '<div class="mf-tb-orbi" role="button" tabindex="0">' + ORB_SVG + '</div>';
+            /* 放在折叠键前面、其余图标之后 —— 「最右、折叠键左边」 */
+            var tg = holder.querySelector('.mf-tb-tg');
+            holder.insertBefore(o, tg || null);
+            var inner = o.querySelector('.mf-tb-orbi');
+            function open(e) {
+                if (e) { e.preventDefault(); e.stopPropagation(); }
+                try { fab.click(); } catch (er) { }
+            }
+            inner.addEventListener('click', open);
+            inner.addEventListener('keydown', function (e) {
+                if (e.key === 'Enter' || e.key === ' ') open(e);
+            });
+            return o;
+        }
+        window.__mfOrbDock = function (on, persist) {
+            on = !!on;
+            document.body.classList.toggle('mf-orb-docked', on);
+            try { fab.style.display = on ? 'none' : ''; } catch (e) { }
+            if (on) ensureDockedOrb();
+            else {
+                var o = dockedOrb();
+                if (o) o.remove();
+                mini.classList.remove('on');
+            }
+            if (persist) { try { localStorage.setItem('mf_orb_dock', on ? '1' : '0'); } catch (e) { } }
+        };
+        /* 启动时若存档是吸附态，球建好就立刻收进去 */
+        try { if (localStorage.getItem('mf_orb_dock') === '1') window.__mfOrbDock(true, false); } catch (e) { }
+
         renderRoles();
         renderPrompt();
         renderGallery();
@@ -13820,6 +14100,15 @@
             b.s += sec;
             b.d += sec;
             b.at = now;
+            /* ★ v3.13.0：按角色按天的小桶，供「7 天排行」用。
+               只留最近 8 天，一条角色多几十字节，300 个角色也就多几 KB。 */
+            if (!b.wd) b.wd = {};
+            b.wd[k] = (b.wd[k] || 0) + sec;
+            var wkeys = Object.keys(b.wd);
+            if (wkeys.length > 8) {
+                wkeys.sort();
+                for (var wi = 0; wi < wkeys.length - 8; wi++) delete b.wd[wkeys[wi]];
+            }
         }
         st.dirty = 1;
         flush(false);
@@ -13863,18 +14152,43 @@
     }
     function today() { return (st.days[dayKey(new Date())] || 0); }
 
-    /* 按角色列出（mode: 'day' 今日 / 'all' 累计），只算 >0 的 */
+    /* 最近 N 天的日期 key（含今天） */
+    function recentDays(n) {
+        var out = [], d = new Date();
+        for (var i = n - 1; i >= 0; i--) {
+            var t = new Date(d.getTime() - i * 86400000);
+            out.push(dayKey(t));
+        }
+        return out;
+    }
+    /* 按角色列出（mode: 'day' 今日 / 'week' 7 天 / 'all' 累计），只算 >0 的 */
     function charRows(mode) {
         var k0 = dayKey(new Date()), out = [];
+        var week = mode === 'week' ? recentDays(7) : null;
         for (var k in st.chars) {
             var b = st.chars[k];
             if (!b) continue;
-            var sec = (mode === 'day') ? (b.dd === k0 ? (b.d || 0) : 0) : (b.s || 0);
+            var sec;
+            if (mode === 'day') sec = (b.dd === k0 ? (b.d || 0) : 0);
+            else if (mode === 'week') {
+                sec = 0;
+                if (b.wd) week.forEach(function (dk) { sec += (b.wd[dk] || 0); });
+            } else sec = (b.s || 0);
             if (sec <= 0) continue;
             out.push({ key: k, name: b.n || k, sec: sec, at: b.at || 0 });
         }
         out.sort(function (a, b) { return b.sec - a.sec; });
         return out;
+    }
+    /* 某档的总秒数（图表要用） */
+    function modeTotal(mode) {
+        if (mode === 'day') return Math.round(today());
+        if (mode === 'week') {
+            var wk = recentDays(7), s = 0;
+            wk.forEach(function (d) { s += (st.days[d] || 0); });
+            return Math.round(s);
+        }
+        return Math.round(st.total);
     }
 
     window.__mfActiveRefresh = function () {
@@ -13891,38 +14205,100 @@
         window.__mfActiveRefresh();
         try {
             var box = document.getElementById('mf-act-box');
-            if (box && !box.hidden) window.__mfActRender(box.getAttribute('data-mode') || 'day');
+            if (box && !box.hidden) window.__mfActRender(box, box.getAttribute('data-mode') || 'day');
         } catch (e) { }
         try { if (window.toastr) toastr.info('活跃时长已清零（含各角色）'); } catch (e) { }
     };
 
-    /* 明细面板：只在打开时建 DOM，最多 300 行，关掉就清空 —— 不给常驻负担 */
+    /* v3.13.0 图表版：环形榜首占比 + 近 7 天柱状 + 角色降序 + 未聊折叠。
+       只在打开时建 DOM，关掉就清空 —— 不给常驻负担。 */
+    var RING_C = 2 * Math.PI * 26;
+    function esc(s) { return String(s == null ? '' : s).replace(/[<>&"]/g, function (c) {
+        return ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' })[c];
+    }); }
+    function fmtHMS(sec) {
+        sec = Math.max(0, Math.round(sec || 0));
+        var h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
+        return h ? (h + '<em>小时</em>' + (m ? m + '<em>分</em>' : '')) : (m + '<em>分</em>');
+    }
     window.__mfActRender = function (box, mode) {
         if (!box) return;
         mode = mode || box.getAttribute('data-mode') || 'day';
         box.setAttribute('data-mode', mode);
         var rows = charRows(mode);
-        var top = rows.length ? rows[0].sec : 1;
-        var html = '<div class="mf-act-tabs">' +
+        var total = modeTotal(mode), top = rows.length ? rows[0].sec : 0;
+        var pct = total ? Math.round(top / total * 100) : 0;
+
+        /* 近 7 天柱（全局 st.days，含今天） */
+        var wk = recentDays(7), vals = wk.map(function (d) { return Math.round(st.days[d] || 0); });
+        var mx = Math.max.apply(null, vals) || 1;
+        var DOW = ['日', '一', '二', '三', '四', '五', '六'];
+        var bars = vals.map(function (v, i) {
+            var dObj = new Date(wk[i] + 'T12:00:00');
+            var lab = (i === 6) ? '今' : DOW[dObj.getDay()];
+            var h = Math.max(2, Math.round(v / mx * 100));
+            return '<div class="mf-ch-day' + (i === 6 ? ' today' : '') + (v <= 0 ? ' zero' : '') +
+                '" title="' + wk[i] + ' · ' + fmtShort(v) + '">' +
+                '<span class="mf-ch-track"><i style="height:' + (i === 6 ? h : Math.round(h * .86)) + '%"></i></span>' +
+                '<span class="mf-ch-lab">' + lab + '</span></div>';
+        }).join('');
+
+        var html = '<div class="mf-act-hero">' +
+            '<div class="mf-donut"><svg viewBox="0 0 64 64">' +
+            '<circle class="mf-dg-bg" cx="32" cy="32" r="26"></circle>' +
+            '<circle class="mf-dg-fg" cx="32" cy="32" r="26" style="stroke-dasharray:' + RING_C +
+            ';stroke-dashoffset:' + (RING_C * (1 - pct / 100)) + '"></circle></svg>' +
+            '<span class="mf-donut-t"><b>' + pct + '%</b><small>榜首</small></span></div>' +
+            '<div class="mf-act-info"><div class="mf-act-big">' + fmtHMS(total) + '</div>' +
+            '<div class="mf-act-cap">' + (mode === 'day' ? '今天' : mode === 'week' ? '最近 7 天' : '累计') +
+            ' · ' + rows.length + ' 张卡有记录</div></div>' +
+            '<div class="mf-act-tabs">' +
             '<button type="button" data-a="act-mode" data-m="day"' + (mode === 'day' ? ' class="on"' : '') + '>今日</button>' +
+            '<button type="button" data-a="act-mode" data-m="week"' + (mode === 'week' ? ' class="on"' : '') + '>7 天</button>' +
             '<button type="button" data-a="act-mode" data-m="all"' + (mode === 'all' ? ' class="on"' : '') + '>累计</button>' +
-            '<span class="mf-grow"></span>' +
-            '<span class="mf-act-n">' + rows.length + ' 个角色</span></div>';
+            '</div></div>' +
+            '<div class="mf-ch-title">最近 7 天</div><div class="mf-ch-days">' + bars + '</div>' +
+            '<div class="mf-ch-title">' + (mode === 'day' ? '今日' : mode === 'week' ? '7 天' : '累计') + '角色排行</div>';
+
         if (!rows.length) {
-            html += '<div class="mf-act-empty">还没有记录。开一个角色的聊天，30 秒后就会出现在这里。</div>';
+            html += '<div class="mf-act-empty">这段时间还没有记录。开一个角色的聊天，30 秒后就会出现。</div>';
         } else {
-            var limit = Math.min(rows.length, 60);
+            var limit = Math.min(rows.length, 60), shown = 0, hiddenNames = [];
             html += '<div class="mf-act-list">';
             for (var i = 0; i < limit; i++) {
-                var r = rows[i];
-                var pct = Math.max(2, Math.round(r.sec / top * 100));
-                html += '<div class="mf-act-row" title="' + r.name.replace(/"/g, '&quot;') + '">' +
-                    '<span class="mf-act-nm">' + r.name.replace(/[<>&]/g, '') + '</span>' +
-                    '<span class="mf-act-bar"><i style="width:' + pct + '%"></i></span>' +
-                    '<span class="mf-act-tm">' + fmtShort(r.sec) + '</span></div>';
+                var r = rows[i], w = Math.max(3, Math.round(r.sec / top * 100));
+                var rank = i < 3 ? ' r' + (i + 1) : '';
+                html += '<div class="mf-act-row' + rank + '" title="' + esc(r.name) + '">' +
+                    '<span class="mf-act-av">' + esc(r.name.charAt(0)) + '</span>' +
+                    '<span class="mf-act-main"><span class="mf-act-l1">' +
+                    '<span class="mf-act-nm">' + esc(r.name) + '</span>' +
+                    '<span class="mf-act-tm">' + fmtShort(r.sec) + '</span>' +
+                    '<span class="mf-act-pc">' + (total ? Math.round(r.sec / total * 100) : 0) + '%</span></span>' +
+                    '<span class="mf-act-bar"><i style="width:' + w + '%"></i></span></span></div>';
+                shown++;
             }
-            if (rows.length > limit) html += '<div class="mf-act-empty">还有 ' + (rows.length - limit) + ' 个角色没显示（只列前 60）</div>';
             html += '</div>';
+            if (rows.length > limit) hiddenNames.push('另有 ' + (rows.length - limit) + ' 张卡未列出');
+            /* 没聊过的（该档 =0）：全部角色里去掉有记录的。只列名字，折叠。 */
+            try {
+                var ctx = (window.SillyTavern && window.SillyTavern.getContext) ? window.SillyTavern.getContext() : null;
+                var have = {}; rows.forEach(function (r) { have[r.key] = 1; });
+                if (ctx && Array.isArray(ctx.characters)) {
+                    ctx.characters.forEach(function (c) {
+                        var ck = String(c.avatar || c.name || '').replace(/\.(png|jpg|jpeg|webp)$/i, '');
+                        if (ck && !have[ck]) hiddenNames.push(String(c.name || ck));
+                    });
+                }
+            } catch (e) { }
+            if (hiddenNames.length) {
+                var uniq = [], seen = {};
+                hiddenNames.forEach(function (n) { if (!seen[n]) { seen[n] = 1; uniq.push(n); } });
+                html += '<button type="button" class="mf-act-more" data-a="act-sleep">' +
+                    '<span>未聊过 / 未列出 ' + uniq.length + ' 张</span><span class="mf-act-ar">▸</span></button>' +
+                    '<div class="mf-act-sleep">' + uniq.slice(0, 60).map(function (n) {
+                        return '<span>' + esc(n) + '</span>';
+                    }).join('') + '</div>';
+            }
         }
         box.innerHTML = html;
     };
