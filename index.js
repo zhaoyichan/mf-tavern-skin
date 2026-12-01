@@ -16991,56 +16991,161 @@ try {
         }).catch(function () { return null; });
     }
 
-    /* 生成：优先 generateRaw（不带上下文），没有才自拼；两者都不行就报错。
-       绝不回退到 generateQuietPrompt——那会带上整套预设，一次烧 6 万 token。 */
-    function genRaw(prompt, sys, maxTok) {
+    /* ── 三条生成通道（v3.19.2）─────────────────────────────────
+       ① cm   ：ConnectionManagerRequestService.sendRequest —— 酒馆官方的
+                「连接配置直发」。payload 由酒馆自己拼，字段绝不会缺；
+                includePreset / includeInstruct 关掉就不带预设、不带角色卡。
+                这是三条里最正统的一条，有就用它。
+       ② api  ：自拼 payload 打 /api/backends/chat-completions/generate。
+                好处是自己能拿到完整响应 → model 字段、token 计数都在，
+                验模的硬证据最全；坏处是字段要自己对齐酒馆版本。
+       ③ raw  ：酒馆原生 generateRaw。只回一段文本，原始 JSON 得靠 fetch
+                hook 旁听；而且它要跨内核，手机 WebView 一缺 API 就整条断
+                （3.19.1 踩过的 throwIfAborted）。
+
+       三条依次试，第一条成功的记住，下次直接用它，不再白跑两趟。
+       全失败时把每条的原因一起列出来——不再只丢一句「没跑成」。
+       绝不回退 generateQuietPrompt：那会带上整套预设，一次烧 6 万 token。
+       ─────────────────────────────────────────────────────────── */
+    var CH_KEY = 'mf_ver_ch_v1';
+    var CH_PREF = null;
+    try { CH_PREF = localStorage.getItem(CH_KEY) || null; } catch (e) { }
+
+    function msgOf(e) {
+        return String(e && e.message ? e.message : e);
+    }
+
+    /* ① 连接配置直发：探测 + 取当前激活的 profile */
+    function cmSvc() {
+        try {
+            var c = ctx();
+            var s = c && c.ConnectionManagerRequestService;
+            return (s && typeof s.sendRequest === 'function') ? s : null;
+        } catch (e) { return null; }
+    }
+    function cmProfileId() {
+        try {
+            var c = ctx();
+            var m = c && c.extensionSettings && c.extensionSettings.connectionManager;
+            if (!m) return '';
+            if (m.selectedProfile) return String(m.selectedProfile);
+            var list = m.profiles || [];
+            for (var i = 0; i < list.length; i++) {
+                if (list[i] && list[i].id) return String(list[i].id);
+            }
+        } catch (e) { }
+        return '';
+    }
+    function cmText(r) {
+        if (r == null) return '';
+        if (typeof r === 'string') return r;
+        if (typeof r.content === 'string') return r.content;
+        if (typeof r.text === 'string') return r.text;
+        if (Array.isArray(r.choices) && r.choices[0] && r.choices[0].message) {
+            return String(r.choices[0].message.content || '');
+        }
+        if (r.data && typeof r.data === 'object') return cmText(r.data);
+        return '';
+    }
+    function callCM(prompt, sys, maxTok) {
+        var svc = cmSvc();
+        if (!svc) return Promise.reject(new Error('这个酒馆没有连接配置服务（ConnectionManagerRequestService）'));
+        var pid = cmProfileId();
+        if (!pid) return Promise.reject(new Error('没有已保存的连接配置，先在酒馆「连接配置」里存一个'));
+        /* 这条通道只有一个 prompt 槽，把核验规则并到前面，别丢 */
+        var full = sys ? (sys + '\n\n---\n\n' + prompt) : prompt;
+        return withTimeout(Promise.resolve().then(function () {
+            return svc.sendRequest(pid, full, maxTok || 400, {
+                stream: false,
+                extractData: true,
+                includePreset: false,
+                includeInstruct: false,
+                includeCharacter: false
+            });
+        }), 25000, '连接配置').then(function (r) {
+            var t = cmText(r);
+            if (!t) throw new Error('连接配置通道回空了');
+            return { text: t, via: 'cm' };
+        });
+    }
+
+    /* generateRaw 只回文本；hook 的 clone 读流比这里晚，等 350ms 让它落地再判 */
+    function callRaw(prompt, sys, maxTok) {
         return rawFn().then(function (fn) {
-            if (typeof fn !== 'function') return withTimeout(apiDirect(prompt, sys, maxTok), 45000, '直连接口');
-
-            /* generateRaw 只回文本，拿不到原始 JSON——硬证据全靠 fetch hook。
-               hook 的 clone 读流比这里晚，等 350ms 让它落地再判，不然会读到上一次的。 */
-            function settle(v) {
-                return new Promise(function (res) {
-                    setTimeout(function () { res({ text: String(v == null ? '' : v), via: 'raw' }); }, 350);
-                });
-            }
-            function doRaw() {
-                return withTimeout(new Promise(function (res, rej) {
-                    var out;
-                    try {
-                        out = fn({ prompt: prompt, systemPrompt: sys || '', responseLength: maxTok || 400 });
-                    } catch (e) { return rej(e); }
-                    if (out && typeof out.then === 'function') out.then(res, rej);
-                    else res(out);
-                }), 45000, '生成');
-            }
-
-            return doRaw().then(settle, function (err) {
-                var msg = String(err && err.message ? err.message : err);
-
-                /* 内核缺 API：这不是「请求失败」，是根本没走出去（104ms 就弹这句）。
-                   补上再来一次，多半就成了。 */
-                if (/throwIfAborted/i.test(msg) && /is not a function/i.test(msg)) {
-                    mfPatchAbort();
-                    return doRaw().then(settle, function (e2) {
-                        /* 补过还不行，就别耗着了——直连接口反而更好：
-                           它能读到响应里的 model 字段，硬证据比 generateRaw 还全。 */
-                        return withTimeout(apiDirect(prompt, sys, maxTok), 45000, '直连接口').then(function (r) {
-                            return r;
-                        }, function (e3) {
-                            var e = new Error('generateRaw 和直连接口都没跑成：' + msg + ' ／ ' + (e3 && e3.message ? e3.message : e3));
-                            e.detail = '内核缺 AbortSignal.throwIfAborted，补过仍然失败；直连也失败说明是接口侧不通';
-                            throw e;
-                        });
-                    });
-                }
-
-                /* generateRaw 找得到但调用失败，说清楚是谁失败的，别让用户猜 */
-                var e = new Error('generateRaw 调用失败：' + msg);
-                e.detail = 'prompt 长度 ' + String(prompt || '').length + ' 字，system ' + String(sys || '').length + ' 字';
-                throw e;
+            if (typeof fn !== 'function') throw new Error('这个客户端拿不到 generateRaw（ctx/window/script.js 三处都没有）');
+            return withTimeout(new Promise(function (res, rej) {
+                var out;
+                try {
+                    out = fn({ prompt: prompt, systemPrompt: sys || '', responseLength: maxTok || 400 });
+                } catch (e) { return rej(e); }
+                if (out && typeof out.then === 'function') out.then(res, rej);
+                else res(out);
+            }), 25000, 'generateRaw');
+        }).then(function (v) {
+            return new Promise(function (res) {
+                setTimeout(function () { res({ text: String(v == null ? '' : v), via: 'raw' }); }, 350);
             });
         });
+    }
+
+    function callApi(prompt, sys, maxTok) {
+        return withTimeout(apiDirect(prompt, sys, maxTok), 25000, '直连接口');
+    }
+
+    var CH_ALL = ['cm', 'api', 'raw'];
+    var CH_CN = { cm: '连接配置', api: '直连接口', raw: 'generateRaw' };
+
+    function genRaw(prompt, sys, maxTok) {
+        /* 成功过的那条排最前；没记录就按 cm → api → raw 依次试 */
+        var order = CH_ALL.slice();
+        if (CH_PREF && CH_ALL.indexOf(CH_PREF) > 0) {
+            order = [CH_PREF].concat(CH_ALL.filter(function (x) { return x !== CH_PREF; }));
+        }
+        var errs = [];
+        var i = 0;
+
+        function call(ch) {
+            if (ch === 'cm') return callCM(prompt, sys, maxTok);
+            if (ch === 'api') return callApi(prompt, sys, maxTok);
+            return callRaw(prompt, sys, maxTok);
+        }
+        function keep(ch, r) {
+            if (CH_PREF !== ch) { CH_PREF = ch; try { localStorage.setItem(CH_KEY, ch); } catch (e) { } }
+            return r;
+        }
+
+        function next() {
+            if (i >= order.length) {
+                var e = new Error('三条通道都试过，都没跑成');
+                e.detail = errs.join('\n') +
+                    '\n（prompt ' + String(prompt || '').length + ' 字，system ' + String(sys || '').length + ' 字 · 请求没发出就不烧额度）';
+                throw e;
+            }
+            var ch = order[i++];
+            var tag = CH_CN[ch] || ch;
+
+            return call(ch).then(function (r) {
+                /* 成功一次就记住，下次先试这条，省掉必然失败的几趟 */
+                return keep(ch, r);
+            }, function (err) {
+                var m = msgOf(err);
+                errs.push('· ' + tag + '：' + m);
+
+                /* 内核缺标准方法：补一次再试同一条，多半就成了 */
+                if (ch === 'raw' && /throwIfAborted/i.test(m) && /is not a function/i.test(m)) {
+                    mfPatchAbort();
+                    return callRaw(prompt, sys, maxTok).then(function (r) {
+                        return keep('raw', r);
+                    }, function (e2) {
+                        errs.push('· generateRaw（补内核后重试）：' + msgOf(e2));
+                        return next();
+                    });
+                }
+                return next();
+            });
+        }
+
+        return Promise.resolve().then(next);
     }
 
     /* ── 题目：一次请求问完所有事 ─────────────────────────────────
@@ -17128,7 +17233,9 @@ try {
         genRaw(P.user, P.sys, 420).then(function (r) {
             cur.ms = Date.now() - t0;
             cur.st = 'pass';
-            cur.msg = '走 ' + (r.via === 'raw' ? '<b>generateRaw</b>（只发这段 prompt）' : '<b>直连接口</b>（自拼 payload）') +
+            cur.msg = '走 ' + (r.via === 'raw' ? '<b>generateRaw</b>（只发这段 prompt）'
+                : r.via === 'cm' ? '<b>连接配置直发</b>（酒馆官方通道）'
+                    : '<b>直连接口</b>（自拼 payload）') +
                 '，不带预设 / 世界书 / 角色卡 / 聊天历史';
             lastRun.via = r.via;
             judgeBody(P, r.text, claim, claimFam, results);
@@ -17137,7 +17244,11 @@ try {
             cur.ms = Date.now() - t0;
             cur.st = 'fail';
             var m0 = '没跑成：' + esc(err && err.message ? err.message : err);
-            if (err && err.detail) m0 += '<br><span style="opacity:.72">' + esc(err.detail) + '</span>';
+            if (err && err.detail) {
+                m0 += '<br><span style="opacity:.72">' +
+                    String(err.detail).split('\n').map(function (s) { return esc(s); }).join('<br>') +
+                    '</span>';
+            }
             cur.msg = m0 + ' · 请求没发出去就不烧额度';
         }).then(function () {
             done();
@@ -17415,7 +17526,7 @@ try {
         if (pstat) {
             if (lastRun && lastRun.score != null) {
                 pstat.textContent = lastRun.score.toFixed(1) + ' / 10 · ' +
-                    (lastRun.via === 'raw' ? '独立通道' : lastRun.via === 'api' ? '直连接口' : '—');
+                    (CH_CN[lastRun.via] || '—');
             } else pstat.textContent = '未跑';
         }
         var go = $('mf-ver-go');
