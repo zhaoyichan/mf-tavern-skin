@@ -3,6 +3,17 @@
   "name": "米白护眼 · 整套皮肤",
   "versions": [
     {
+      "version": "3.19.1",
+      "date": "2026-12-01",
+      "changes": [
+        "修「独立通道请求 104ms 没跑成：generateRaw 调用失败：eventAbortController.signal.throwIfAborted is not a function」",
+        "这是手机端 WebView 内核比桌面旧，缺一个标准 JavaScript 方法引发的——请求一个字节都没发出去，跟额度、跟中转站都没关系",
+        "启动时给页面补上这个方法（连同老环境里信号实例本身也补一遍），补上之后 generateRaw 就能正常走",
+        "万一补完仍然报同一个错，会自动改走自拼接口，不再直接给你一个红色失败；自拼接口反而更好，能读到响应里的 model 字段，验模证据更全",
+        "三种情况现在分得开：内核缺方法／generateRaw 本身报错／接口侧不通，提示里会直接写明是哪一种"
+      ]
+    },
+    {
       "version": "3.19.0",
       "date": "2026-12-01",
       "changes": [

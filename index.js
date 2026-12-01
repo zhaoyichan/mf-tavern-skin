@@ -124,6 +124,95 @@
    ═════════════════════════════════════════════════════════════════════════ */
 
 /* ═════════════════════════════════════════════════════════════════════════
+   WebView 内核兼容补丁（v3.19.1）
+   ─────────────────────────────────────────────────────────────────────────
+   手机端（Android System WebView）内核常比桌面旧一截。缺
+   AbortSignal.prototype.throwIfAborted 时，酒馆自己的 generateRaw 刚一进去
+   就炸：
+       eventAbortController.signal.throwIfAborted is not a function
+   这时候请求**一个字节都没发出去**，105ms 就失败——不是额度问题，也不是
+   中转站问题，是本机 JS 引擎缺一个标准方法。
+
+   throwIfAborted 语义就一句话：已中止就抛，没中止什么都不做。补上不影响
+   任何正常流程。两层都要补：
+     · AbortSignal.prototype —— 标准实例走原型链就能拿到
+     · AbortController 产出的 signal —— 有些环境 signal 不是标准实例，
+       只改原型覆盖不到，所以顺手在构造时给实例本身也 define 一份
+
+   这段放在文件最前面（模块顶层），所有 IIFE 都看得见，又不污染 window。
+   ═════════════════════════════════════════════════════════════════════════ */
+
+function mfAbortPatchOne(sig) {
+    if (!sig || typeof sig !== 'object') return;
+    if (typeof sig.throwIfAborted === 'function') return;
+    try {
+        Object.defineProperty(sig, 'throwIfAborted', {
+            configurable: true,
+            writable: true,
+            value: function () {
+                if (!this || !this.aborted) return;
+                var r;
+                try { r = this.reason; } catch (_) { }
+                if (r !== undefined && r !== null) throw r;
+                var e;
+                try { e = new DOMException('The operation was aborted.', 'AbortError'); }
+                catch (_) { e = new Error('The operation was aborted.'); e.name = 'AbortError'; }
+                throw e;
+            }
+        });
+    } catch (_) { }
+}
+
+function mfPatchAbort() {
+    try {
+        if (typeof AbortSignal !== 'undefined' && AbortSignal.prototype) {
+            mfAbortPatchOne(AbortSignal.prototype);
+        }
+    } catch (_) { }
+
+    /* 同一类「内核缺标准 API」：这两个也是较新才有的，酒馆里用到就会炸。
+       实现简单且没有副作用，一并补上，省得下个版本再撞一次。 */
+    try {
+        if (typeof AbortSignal !== 'undefined') {
+            if (typeof AbortSignal.timeout !== 'function') {
+                AbortSignal.timeout = function (ms) {
+                    var c = new window.AbortController();
+                    setTimeout(function () { try { c.abort(); } catch (_) { } }, Number(ms) || 0);
+                    return c.signal;
+                };
+            }
+            if (typeof AbortSignal.abort !== 'function') {
+                AbortSignal.abort = function (reason) {
+                    var c = new window.AbortController();
+                    try { c.abort(reason); } catch (_) { }
+                    return c.signal;
+                };
+            }
+        }
+    } catch (_) { }
+
+    try {
+        var Orig = window.AbortController;
+        if (typeof Orig !== 'function' || Orig.__mfPatched) return;
+        function MfAbortController() {
+            var c = new Orig();
+            try { mfAbortPatchOne(c.signal); } catch (_) { }
+            return c;
+        }
+        MfAbortController.__mfPatched = true;
+        MfAbortController.prototype = Orig.prototype;
+        try {
+            Object.keys(Orig).forEach(function (k) {
+                try { MfAbortController[k] = Orig[k]; } catch (_) { }
+            });
+        } catch (_) { }
+        window.AbortController = MfAbortController;
+    } catch (_) { }
+}
+
+mfPatchAbort();
+
+/* ═════════════════════════════════════════════════════════════════════════
    热重载支持（v3.19.0）
    ─────────────────────────────────────────────────────────────────────────
    以前改完代码必须重启整个酒馆客户端才生效，原因是两件事叠在一起：
@@ -16907,22 +16996,47 @@ try {
     function genRaw(prompt, sys, maxTok) {
         return rawFn().then(function (fn) {
             if (typeof fn !== 'function') return withTimeout(apiDirect(prompt, sys, maxTok), 45000, '直连接口');
-            return withTimeout(new Promise(function (res, rej) {
-                var out;
-                try {
-                    out = fn({ prompt: prompt, systemPrompt: sys || '', responseLength: maxTok || 400 });
-                } catch (e) { return rej(e); }
-                if (out && typeof out.then === 'function') out.then(res, rej);
-                else res(out);
-            }), 45000, '生成').then(function (v) {
-                /* generateRaw 只回文本，拿不到原始 JSON——硬证据全靠 fetch hook。
-                   hook 的 clone 读流比这里晚，等 350ms 让它落地再判，不然会读到上一次的。 */
+
+            /* generateRaw 只回文本，拿不到原始 JSON——硬证据全靠 fetch hook。
+               hook 的 clone 读流比这里晚，等 350ms 让它落地再判，不然会读到上一次的。 */
+            function settle(v) {
                 return new Promise(function (res) {
                     setTimeout(function () { res({ text: String(v == null ? '' : v), via: 'raw' }); }, 350);
                 });
-            }, function (err) {
+            }
+            function doRaw() {
+                return withTimeout(new Promise(function (res, rej) {
+                    var out;
+                    try {
+                        out = fn({ prompt: prompt, systemPrompt: sys || '', responseLength: maxTok || 400 });
+                    } catch (e) { return rej(e); }
+                    if (out && typeof out.then === 'function') out.then(res, rej);
+                    else res(out);
+                }), 45000, '生成');
+            }
+
+            return doRaw().then(settle, function (err) {
+                var msg = String(err && err.message ? err.message : err);
+
+                /* 内核缺 API：这不是「请求失败」，是根本没走出去（104ms 就弹这句）。
+                   补上再来一次，多半就成了。 */
+                if (/throwIfAborted/i.test(msg) && /is not a function/i.test(msg)) {
+                    mfPatchAbort();
+                    return doRaw().then(settle, function (e2) {
+                        /* 补过还不行，就别耗着了——直连接口反而更好：
+                           它能读到响应里的 model 字段，硬证据比 generateRaw 还全。 */
+                        return withTimeout(apiDirect(prompt, sys, maxTok), 45000, '直连接口').then(function (r) {
+                            return r;
+                        }, function (e3) {
+                            var e = new Error('generateRaw 和直连接口都没跑成：' + msg + ' ／ ' + (e3 && e3.message ? e3.message : e3));
+                            e.detail = '内核缺 AbortSignal.throwIfAborted，补过仍然失败；直连也失败说明是接口侧不通';
+                            throw e;
+                        });
+                    });
+                }
+
                 /* generateRaw 找得到但调用失败，说清楚是谁失败的，别让用户猜 */
-                var e = new Error('generateRaw 调用失败：' + (err && err.message ? err.message : err));
+                var e = new Error('generateRaw 调用失败：' + msg);
                 e.detail = 'prompt 长度 ' + String(prompt || '').length + ' 字，system ' + String(sys || '').length + ' 字';
                 throw e;
             });
