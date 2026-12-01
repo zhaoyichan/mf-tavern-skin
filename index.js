@@ -2072,6 +2072,11 @@
         /* v3.13.0：菜单整理（魔法棒 / 四横）+ 悬浮球吸附 */
         var KEY_MENU_HID = 'mf_menu_hidden';
         var KEY_ORB_DOCK = 'mf_orb_dock';
+        /* v3.14.0 变量替换：{{char}} / {{user}} → 指定人名。
+           ★ 不写 extension_settings（那东西 9MB，写一次卡 7 秒），走 localStorage。
+           结构：{scope:'card'|'global', global:{...}, cards:{<角色卡名>:{...}}}
+           单个规则：{char:{on,val}, user:{on,val}, custom:[{k,v}]} */
+        var KEY_REPL = 'mf_replace_rules_v1';
         var INK_COLORS = [
             { k: 'black', s: '黑', t: '默认黑字' },
             { k: 'red',   s: '红', t: '深红字' },
@@ -2189,6 +2194,210 @@
             return null;
         }
         function wr(k, v) { cache[k] = v; try { localStorage.setItem(k, v); } catch (e) { } }
+
+        /* ══ v3.14.0 变量替换 ═══════════════════════════════════════════
+           把 {{char}} / {{user}} / 自定义 {{xxx}} 在「展开的那一刻」换成主人
+           填的人名。酒馆正文渲染和发送前展开 prompt 都走 substituteMacros，
+           所以 hook 这一个函数，两处同时生效、旧消息不追溯、角色卡不改。
+
+           ★ 为什么必须 hook 而不是改 DOM：正文里 {{char}} 会被酒馆先展开成
+             角色卡名再进 DOM，事后再改 DOM 已经分不清哪段是宏变的、哪段是
+             人写的。只有在展开前拦，才能只替换宏、不误伤正文。
+           ★ 多路径找函数：不同 fork 把 substituteMacros 挂的地方不一样
+             （window / getContext / 全局符号），全部试一遍，找到就包一层。
+           ★ 包装必须 apply(this, arguments) 转发全部参数——旧坑：只转两个
+             参数会让监听器悄悄丢事件。
+           ★ 只影响"新的"：hook 装上之后展开的才算，历史消息不回溯重渲染。 */
+        function replBlank() {
+            return { char: { on: false, val: '' }, user: { on: false, val: '' }, custom: [] };
+        }
+        function replLoad() {
+            var d = { scope: 'card', global: replBlank(), cards: {} };
+            var raw = rd(KEY_REPL);
+            if (!raw) return d;
+            try {
+                var o = JSON.parse(raw);
+                if (o && typeof o === 'object') {
+                    if (o.scope === 'global' || o.scope === 'card') d.scope = o.scope;
+                    if (o.global) d.global = replNorm(o.global);
+                    if (o.cards && typeof o.cards === 'object') {
+                        Object.keys(o.cards).forEach(function (k) { d.cards[k] = replNorm(o.cards[k]); });
+                    }
+                }
+            } catch (e) { }
+            return d;
+        }
+        function replNorm(o) {
+            var r = replBlank();
+            if (!o || typeof o !== 'object') return r;
+            ['char', 'user'].forEach(function (k) {
+                if (o[k] && typeof o[k] === 'object') {
+                    r[k].on = !!o[k].on;
+                    r[k].val = String(o[k].val == null ? '' : o[k].val);
+                }
+            });
+            if (Array.isArray(o.custom)) {
+                r.custom = o.custom.filter(function (x) {
+                    return x && typeof x === 'object' && x.k && x.v;
+                }).slice(0, 30).map(function (x) {
+                    return { k: String(x.k).slice(0, 40), v: String(x.v).slice(0, 80), on: x.on !== false };
+                });
+            }
+            return r;
+        }
+        var replState = replLoad();
+        function replSave() { wr(KEY_REPL, JSON.stringify(replState)); }
+
+        /* 角色卡标识：优先名字（面板好认），没有就退回全局 */
+        function replCardKey() {
+            try {
+                var c = window.SillyTavern && typeof window.SillyTavern.getContext === 'function'
+                    ? window.SillyTavern.getContext() : null;
+                if (!c) return '';
+                var id = c.characterId;
+                var ch = (c.characters && typeof id === 'number') ? c.characters[id] : null;
+                if (ch && ch.name) return String(ch.name);
+            } catch (e) { }
+            return '';
+        }
+        /* 本卡优先、本卡空项回落全局；切到全局档就只用全局 */
+        function replActive() {
+            var g = replState.global;
+            if (replState.scope === 'global') return g;
+            var k = replCardKey();
+            var c = k ? replState.cards[k] : null;
+            if (!c) return g;
+            var out = replBlank();
+            ['char', 'user'].forEach(function (x) {
+                out[x] = (c[x] && c[x].on && c[x].val) ? c[x] : g[x];
+            });
+            var seen = {}, list = [];
+            (g.custom || []).concat(c.custom || []).forEach(function (it) {
+                if (seen[it.k]) return;
+                seen[it.k] = 1;
+                list.push(it);
+            });
+            out.custom = list;
+            return out;
+        }
+
+        function replEscape(s) {
+            return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        }
+        /* 真正干活：把一段文本里的宏换成人名 */
+        function replText(text) {
+            if (typeof text !== 'string' || text.indexOf('{{') < 0) return text;
+            var r = replActive(), out = text;
+            ['char', 'user'].forEach(function (k) {
+                var q = r[k];
+                if (q && q.on && q.val) {
+                    try { out = out.replace(new RegExp('\\{\\{\\s*' + k + '\\s*\\}\\}', 'gi'), q.val); } catch (e) { }
+                }
+            });
+            (r.custom || []).forEach(function (it) {
+                if (!it.on) return;
+                var key = String(it.k).replace(/^\s*\{\{|\}\}\s*$/g, '').trim();
+                if (!key || !it.v) return;
+                try { out = out.replace(new RegExp('\\{\\{\\s*' + replEscape(key) + '\\s*\\}\\}', 'gi'), it.v); } catch (e) { }
+            });
+            return out;
+        }
+
+        /* ── hook 宏展开函数：正文 + 发送共用的那一个 ── */
+        var replHooked = false;
+        var replHookAttempts = 0;
+        /* ★ 函数名随版本变：老版 substituteMacros，新版 substituteParams
+           （scripts/macros.js 里还有 evaluateMacros）。三个都试，谁在包谁。
+           ★ 两个都要包：substituteParams 常用于 prompt，evaluateMacros 常用于
+             正文渲染。只包一个会出现「发送换了、正文没换」这种半吊子。 */
+        function replFindFn() {
+            var cands = [];
+            var names = ['substituteParams', 'substituteMacros', 'evaluateMacros'];
+            var owners = [];
+            try { owners.push(window); } catch (e) { }
+            try {
+                var c = window.SillyTavern && typeof window.SillyTavern.getContext === 'function'
+                    ? window.SillyTavern.getContext() : null;
+                if (c) {
+                    owners.push(c);
+                    if (c.tavern) owners.push(c.tavern);
+                }
+            } catch (e) { }
+            owners.forEach(function (o) {
+                names.forEach(function (n) {
+                    try { if (typeof o[n] === 'function') cands.push([o, n]); } catch (e) { }
+                });
+            });
+            return cands;
+        }
+        function replInstallHook() {
+            var list = replFindFn();
+            var any = false, wrappedCount = 0;
+            for (var i = 0; i < list.length; i++) {
+                var owner = list[i][0], prop = list[i][1];
+                var orig = owner[prop];
+                if (!orig) continue;
+                if (orig.__mfReplWrap) { any = true; continue; }
+                /* 闭包捕获 orig：每个被包的函数都要绑自己那份原函数 */
+                (function (o, p, fn) {
+                    var wrap = function () {
+                        var a = Array.prototype.slice.call(arguments);
+                        if (a.length && typeof a[0] === 'string') a[0] = replText(a[0]);
+                        return fn.apply(this, a);
+                    };
+                    wrap.__mfReplWrap = true;
+                    wrap.__mfReplOrig = fn;
+                    o[p] = wrap;
+                })(owner, prop, orig);
+                any = true;
+                wrappedCount++;
+            }
+            if (wrappedCount) {
+                try { console.log(LOG, '变量替换已接管宏展开 × ' + wrappedCount); } catch (e) { }
+            }
+            if (any) replHooked = true;
+            return any;
+        }
+        /* 给别的模块/以后重试用的 window 通道 */
+        window.__mfReplText = function (t) { return replText(t); };
+        window.__mfReplInstall = function () { return replInstallHook(); };
+        window.__mfReplState = function () {
+            return { hooked: replHooked, scope: replState.scope, card: replCardKey(), attempts: replHookAttempts };
+        };
+        function replTryHook() {
+            replHookAttempts++;
+            if (!replInstallHook() && replHookAttempts < 12) {
+                setTimeout(replTryHook, 500);
+            }
+        }
+        /* 启动即装，不等面板打开——宏展开随时可能发生 */
+        replTryHook();
+
+        /* ── 发送端兜底 ────────────────────────────────────────────────
+           有些 fork 不发 substituteParams 到 window，或发送路径直接读
+           textarea 不走宏函数。捕获阶段先替换输入框里的宏，保证「发出去
+           是人名」这条一定成立。DOM ready 后绑一次，捕获优先于酒馆。 */
+        function replBindSend() {
+            var ta = document.getElementById('send_textarea');
+            if (!ta) { setTimeout(replBindSend, 400); return; }
+            function patch() {
+                try {
+                    if (ta.value && ta.value.indexOf('{{') >= 0) {
+                        var v = replText(ta.value);
+                        if (v !== ta.value) ta.value = v;
+                    }
+                } catch (e) { }
+            }
+            var btn = document.getElementById('send');
+            if (btn) btn.addEventListener('click', patch, true);
+            var form = document.getElementById('send_form') || document.getElementById('send_form_wrapper');
+            if (form) form.addEventListener('submit', patch, true);
+            ta.addEventListener('keydown', function (e) {
+                if (e.key === 'Enter' && !e.shiftKey) patch();
+            }, true);
+        }
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', replBindSend);
+        else replBindSend();
 
         var hidden = {};
         (function () {
@@ -2855,6 +3064,7 @@
                 '<button type="button" data-t="look">外观</button>' +
                 '<button type="button" data-t="read" class="on">阅读</button>' +
                 '<button type="button" data-t="menu">菜单</button>' +
+                '<button type="button" data-t="repl">替换</button>' +
                 '<button type="button" data-t="about">关于</button>' +
                 '</div>' +
                 '<div class="mf-pages">' +
@@ -2914,6 +3124,44 @@
                 '<button type="button" data-a="menu-reset">菜单恢复默认</button></div>' +
                 '</div>' +
 
+                /* ── 替换（v3.14.0）── */
+                '<div class="mf-page" data-p="repl" hidden>' +
+                '<div class="mf-mg-head"><b>变量替换</b><span class="mf-mg-cnt" id="mf-repl-stat">—</span></div>' +
+                '<div class="mf-mg-hint">把 {{char}} / {{user}} 换成你填的人名。正文和发出去的消息同时生效，旧消息不动，角色卡不改。</div>' +
+
+                '<div class="mf-mg-sec mf-sec-top"><span class="mf-mg-sec-t">生效范围</span>' +
+                '<span class="mf-repl-scope" id="mf-repl-scope">' +
+                '<button type="button" data-a="repl-scope" data-v="global">全局</button>' +
+                '<button type="button" data-a="repl-scope" data-v="card">本卡</button>' +
+                '</span></div>' +
+                '<div class="mf-mg-hint" id="mf-repl-scope-hint"></div>' +
+
+                '<div class="mf-mg-sec"><span class="mf-mg-sec-t">常用变量</span></div>' +
+                '<div class="mf-repl-card" id="mf-repl-c-char">' +
+                '<div class="mf-repl-h"><code>{{char}}</code><span>当前角色名</span>' +
+                '<button type="button" class="mf-mg-sw" role="switch" data-a="repl-sw" data-v="char"></button></div>' +
+                '<input type="text" class="mf-repl-in" data-a="repl-val" data-v="char" spellcheck="false" placeholder="人名，如：唐三">' +
+                '<div class="mf-repl-sub">留空＝保持酒馆默认（角色卡名）</div></div>' +
+                '<div class="mf-repl-card" id="mf-repl-c-user">' +
+                '<div class="mf-repl-h"><code>{{user}}</code><span>你的名字</span>' +
+                '<button type="button" class="mf-mg-sw" role="switch" data-a="repl-sw" data-v="user"></button></div>' +
+                '<input type="text" class="mf-repl-in" data-a="repl-val" data-v="user" spellcheck="false" placeholder="人名，留空用默认">' +
+                '<div class="mf-repl-sub">留空＝保持酒馆默认（用户名）</div></div>' +
+
+                '<div class="mf-mg-sec"><span class="mf-mg-sec-t">自定义变量</span>' +
+                '<span class="mf-mg-mini" id="mf-repl-cnt"></span></div>' +
+                '<div id="mf-repl-custom"></div>' +
+                '<div class="mf-repl-add">' +
+                '<input type="text" class="mf-repl-in" id="mf-repl-nk" spellcheck="false" placeholder="{{xxx}}">' +
+                '<input type="text" class="mf-repl-in" id="mf-repl-nv" spellcheck="false" placeholder="人名">' +
+                '<button type="button" data-a="repl-add" title="添加">+</button></div>' +
+
+                '<div class="mf-repl-pv"><span class="mf-repl-pvh">实时预览</span>' +
+                '<div class="mf-repl-pvr"><i>原文</i><span><code>{{char}}</code> 看向 <code>{{user}}</code></span></div>' +
+                '<div class="mf-repl-pvr on"><i>结果</i><span id="mf-repl-pv"></span></div></div>' +
+                '<div class="mf-mg-foot"><button type="button" data-a="repl-clear">清空本页规则</button></div>' +
+                '</div>' +
+
                 /* ── 关于 ── */
                 '<div class="mf-page" data-p="about" hidden>' +
                 '<div class="mf-mg-sec mf-sec-top"><span class="mf-mg-sec-t">版本</span></div>' +
@@ -2958,6 +3206,7 @@
                     }
                     if (t === 'menu') renderMenuGroups();
                     if (t === 'about') renderBootLine();
+                    if (t === 'repl') renderRepl();
                     position();
                     return;
                 }
@@ -3004,6 +3253,9 @@
                     if (mr) mr.classList.toggle('open');
                     return;
                 }
+
+                /* v3.14.0 变量替换页 */
+                if (e.target.closest('[data-a^="repl-"]')) { replHandle(e); return; }
 
                 /* 顶栏图标开关（旧行为，data-k） */
                 var sw = e.target.closest('.mf-mg-sw[data-k]');
@@ -3079,6 +3331,11 @@
                     wr(KEY_PAD, String(PAD_DEF));
                     applyPad();
                 }
+            });
+            /* v3.14.0 替换页输入框：打字用 input 事件，click 委托接不到 */
+            panel.addEventListener('input', function (e) {
+                if (!e.target.closest) return;
+                if (e.target.closest('[data-a="repl-val"],[data-a="repl-ck"],[data-a="repl-cv"]')) replHandle(e);
             });
 
             return panel;
@@ -3211,6 +3468,136 @@
             } catch (e) { done(false); }
         }
 
+        /* ── v3.14.0 替换页渲染与事件 ────────────────────────────────── */
+        function replEsc(s) {
+            return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
+                return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+            });
+        }
+        function renderRepl() {
+            if (!panel) return;
+            var r = replActive();
+            /* 状态：是否接管成功 */
+            var stat = document.getElementById('mf-repl-stat');
+            if (stat) {
+                stat.textContent = replHooked ? '已生效' : '待生效';
+                stat.className = 'mf-mg-cnt' + (replHooked ? ' mf-repl-ok' : '');
+            }
+            /* 作用域 */
+            var scopeHint = document.getElementById('mf-repl-scope-hint');
+            if (scopeHint) {
+                var k = replCardKey();
+                scopeHint.textContent = replState.scope === 'card'
+                    ? (k ? '只作用于这张卡「' + k + '」；这张卡没填的项回到全局。' : '当前不在角色卡里，先用全局规则。')
+                    : '所有角色卡共用这一套。';
+            }
+            [].forEach.call(panel.querySelectorAll('[data-a="repl-scope"]'), function (b) {
+                b.classList.toggle('on', b.getAttribute('data-v') === replState.scope);
+            });
+            /* 两条常用 */
+            ['char', 'user'].forEach(function (key) {
+                var q = r[key] || { on: false, val: '' };
+                var sw = panel.querySelector('[data-a="repl-sw"][data-v="' + key + '"]');
+                var inn = panel.querySelector('[data-a="repl-val"][data-v="' + key + '"]');
+                var card = document.getElementById('mf-repl-c-' + key);
+                if (sw) sw.setAttribute('aria-checked', q.on ? 'true' : 'false');
+                if (inn && document.activeElement !== inn) inn.value = q.val;
+                if (card) card.classList.toggle('is-off', !q.on);
+            });
+            /* 自定义 */
+            var box = document.getElementById('mf-repl-custom');
+            var cnt = document.getElementById('mf-repl-cnt');
+            if (box) {
+                var list = r.custom || [];
+                if (cnt) cnt.textContent = list.length + ' 条';
+                if (!list.length) {
+                    box.innerHTML = '<div class="mf-repl-empty">还没有自定义规则</div>';
+                } else {
+                    box.innerHTML = list.map(function (it, i) {
+                        return '<div class="mf-repl-row" data-i="' + i + '">' +
+                            '<input type="text" class="mf-repl-in" data-a="repl-ck" data-i="' + i + '" value="' + replEsc(it.k) + '" spellcheck="false">' +
+                            '<input type="text" class="mf-repl-in" data-a="repl-cv" data-i="' + i + '" value="' + replEsc(it.v) + '" spellcheck="false">' +
+                            '<button type="button" data-a="repl-del" data-i="' + i + '" title="删除">×</button></div>';
+                    }).join('');
+                }
+            }
+            /* 预览 */
+            var pv = document.getElementById('mf-repl-pv');
+            if (pv) {
+                var sample = '{{char}} 看向 {{user}}';
+                var out = replText(sample);
+                pv.innerHTML = out === sample ? '<i style="color:var(--d-ink3);font-style:normal">还没填名字，点上面的开关启用</i>'
+                    : replEsc(out).replace(/\{\{char\}\}/g, '<b>{{char}}</b>');
+            }
+        }
+        function replRuleForEdit() {
+            if (replState.scope === 'global') return replState.global;
+            var k = replCardKey();
+            if (!k) return replState.global;
+            if (!replState.cards[k]) replState.cards[k] = replBlank();
+            return replState.cards[k];
+        }
+        function replHandle(e) {
+            var el = e.target.closest('[data-a^="repl-"]');
+            if (!el) return;
+            var a = el.getAttribute('data-a');
+            var rule = replRuleForEdit();
+            var i;
+
+            if (a === 'repl-scope') {
+                replState.scope = el.getAttribute('data-v') === 'global' ? 'global' : 'card';
+                replSave(); renderRepl(); return;
+            }
+            if (a === 'repl-sw') {
+                var key = el.getAttribute('data-v');
+                rule[key].on = !rule[key].on;
+                if (rule[key].on && !rule[key].val) {
+                    /* 开了但没值：从全局借一个默认值，省得用户以为坏了 */
+                    if (!rule[key].val && replState.scope === 'card' && replState.global[key].val) {
+                        rule[key].val = replState.global[key].val;
+                    }
+                }
+                replSave(); renderRepl(); return;
+            }
+            if (a === 'repl-clear') {
+                if (replState.scope === 'card') {
+                    var k = replCardKey();
+                    if (k) delete replState.cards[k];
+                } else {
+                    replState.global = replBlank();
+                }
+                replSave(); renderRepl(); return;
+            }
+            if (a === 'repl-add') {
+                var nk = document.getElementById('mf-repl-nk');
+                var nv = document.getElementById('mf-repl-nv');
+                if (!nk || !nv) return;
+                var key = nk.value.trim().replace(/^\s*\{\{|\}\}\s*$/g, '').trim();
+                var val = nv.value.trim();
+                if (!key || !val) return;
+                rule.custom = rule.custom || [];
+                rule.custom.push({ k: key, v: val, on: true });
+                if (rule.custom.length > 30) rule.custom.shift();
+                nk.value = ''; nv.value = '';
+                replSave(); renderRepl(); return;
+            }
+            if (a === 'repl-del') {
+                i = parseInt(el.getAttribute('data-i'), 10);
+                if (rule.custom && rule.custom[i]) rule.custom.splice(i, 1);
+                replSave(); renderRepl(); return;
+            }
+            /* 输入框：input 事件走这里（click 委托拿不到 keystroke，下面单独绑） */
+            if (a === 'repl-val' || a === 'repl-ck' || a === 'repl-cv') {
+                i = parseInt(el.getAttribute('data-i'), 10);
+                if (a === 'repl-val') rule[el.getAttribute('data-v')].val = el.value;
+                else if (a === 'repl-ck' && rule.custom && rule.custom[i]) rule.custom[i].k = el.value;
+                else if (a === 'repl-cv' && rule.custom && rule.custom[i]) rule.custom[i].v = el.value;
+                replSave();
+                var pv = document.getElementById('mf-repl-pv');
+                if (pv) pv.textContent = replText('{{char}} 看向 {{user}}');
+                return;
+            }
+        }
         function openPanel() {
             ensurePanel();
             buildList();
@@ -3224,6 +3611,8 @@
             renderMenuGroups();
             syncOrbSw();
             renderBootLine();
+            if (!replHooked) replTryHook();   /* v3.14.0：晚到的 fork 再试一次 */
+            renderRepl();
             position();
             panel.classList.add('on');
         }
