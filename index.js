@@ -3947,30 +3947,36 @@
                 if (c && typeof c.getRequestHeaders === 'function') hd = c.getRequestHeaders();
             } catch (e) { }
             notice('正在更新 ' + label + '…', { ms: 3000 });
-            var okCount = 0, doneCount = 0, lastErr = '';
-            targets.forEach(function (t) {
-                var done = function (ok) {
-                    if (ok) okCount++;
-                    if (++doneCount === targets.length) {
-                        if (okCount === targets.length) finishUpdate(okCount, targets.length, label, notice);
-                        else notice('更新失败（' + okCount + '/' + targets.length + '）：' +
-                            (lastErr || '请检查网络或重装扩展'), { ms: 6000, wide: true });
+            var okCount = 0, lastErr = '';
+            /* v3.15.1 后端同一时刻只允许一个更新任务，并发会撞 Conflict: running。
+               改成排队：上一个结束（成功或失败）再发下一个。 */
+            function updNext(i) {
+                if (i >= targets.length) {
+                    if (okCount === targets.length) finishUpdate(okCount, targets.length, label, notice);
+                    else {
+                        var msg = lastErr || '请检查网络或重装扩展';
+                        if (/conflict/i.test(msg)) msg = '更新正忙，请稍后重试';
+                        notice('更新失败（' + okCount + '/' + targets.length + '）：' + msg,
+                            { ms: 6000, wide: true });
                     }
-                };
+                    return;
+                }
+                var t = targets[i];
                 fetch('/api/extensions/update', {
                     method: 'POST', headers: hd,
                     body: JSON.stringify({ extensionName: t.id, global: true })
                 }).then(function (resp) {
-                    if (resp.ok) return done(true);
+                    if (resp.ok) { okCount++; updNext(i + 1); return; }
                     return resp.text().then(function (txt) {
                         lastErr = (txt || ('HTTP ' + resp.status)).slice(0, 120);
-                        done(false);
+                        updNext(i + 1);
                     });
                 }).catch(function (err) {
                     lastErr = String(err && err.message || err).slice(0, 120);
-                    done(false);
+                    updNext(i + 1);
                 });
-            });
+            }
+            updNext(0);
         }
 
 
