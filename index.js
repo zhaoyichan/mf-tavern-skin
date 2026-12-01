@@ -128,7 +128,7 @@
 
     if (window.__mfTavernSkin) return;              // 防重复执行
 
-    var VERSION = '3.16.2';
+    var VERSION = '3.17.1';
     var APP = window.__mfTavernSkin = { version: VERSION, modules: {} };
     var LOG = '[米白护眼]';
 
@@ -3288,6 +3288,7 @@
                 '<button type="button" data-t="menu">菜单</button>' +
                 '<button type="button" data-t="repl">替换</button>' +
                 '<button type="button" data-t="orb">球的家</button>' +
+                '<button type="button" data-t="ver">验模</button>' +
                 '<button type="button" data-t="about">关于</button>' +
                 '</div>' +
                 '<div class="mf-pages">' +
@@ -3392,6 +3393,35 @@
                 '<button type="button" data-a="orb-release">全放</button></div>' +
                 '</div>' +
 
+                /* ── 验模（v3.17.0）── */
+                '<div class="mf-page" data-p="ver" hidden>' +
+                '<div class="mf-mg-head"><b>验模</b><span class="mf-mg-cnt" id="mf-ver-cnt">—</span></div>' +
+                '<div class="mf-mg-hint">酒馆里写着什么模型，实际回你的就一定是它吗。被动比对不发请求、不花 token；主动探针才会。</div>' +
+                '<div class="mf-ver-claim" id="mf-ver-claim"></div>' +
+                '<div class="mf-ver-swrow">' +
+                '<div class="mf-ver-swl"><b>每次回复自动比对</b><span id="mf-ver-sws">读回复文本算特征，不发请求</span></div>' +
+                '<button type="button" class="mf-mg-sw" role="switch" data-a="ver-on" id="mf-ver-on"></button>' +
+                '</div>' +
+                '<div class="mf-ver-sens"><span class="mf-ver-sensl">提示灵敏度</span>' +
+                '<span class="mf-ver-seg" id="mf-ver-sens">' +
+                '<button type="button" data-a="ver-sens" data-v="low">低</button>' +
+                '<button type="button" data-a="ver-sens" data-v="mid">中</button>' +
+                '<button type="button" data-a="ver-sens" data-v="high">高</button>' +
+                '</span></div>' +
+                '<div id="mf-ver-fp"></div>' +
+                '<div id="mf-ver-alert"></div>' +
+                '<div id="mf-ver-log"></div>' +
+                '<div id="mf-ver-trend"></div>' +
+                '<div class="mf-mg-sec"><span class="mf-mg-sec-t">完整探针</span>' +
+                '<span class="mf-mg-mini" id="mf-ver-pstat"></span></div>' +
+                '<button type="button" class="mf-ver-go" data-a="ver-probe" id="mf-ver-go">跑一次完整探针</button>' +
+                '<div id="mf-ver-probes"></div>' +
+                '<div id="mf-ver-sum"></div>' +
+                '<div class="mf-mg-foot">' +
+                '<button type="button" data-a="ver-copy">复制对账单</button>' +
+                '<button type="button" data-a="ver-clear">清空记录</button></div>' +
+                '</div>' +
+
                 /* ── 关于 ── */
                 '<div class="mf-page" data-p="about" hidden>' +
                 '<div class="mf-mg-sec mf-sec-top"><span class="mf-mg-sec-t">版本</span></div>' +
@@ -3441,6 +3471,7 @@
                     if (t === 'menu') renderMenuGroups();
                     if (t === 'about') renderBootLine();
                     if (t === 'repl') renderRepl();
+                    if (t === 'ver' && typeof window.__mfVerRender === 'function') window.__mfVerRender();
                     position();
                     return;
                 }
@@ -3492,6 +3523,12 @@
 
                 /* v3.14.0 变量替换页 */
                 if (e.target.closest('[data-a^="repl-"]')) { replHandle(e); return; }
+
+                /* v3.17.0 验模页 */
+                if (e.target.closest('[data-a^="ver-"]')) {
+                    if (typeof window.__mfVerHandle === 'function') window.__mfVerHandle(e);
+                    return;
+                }
 
                 /* 顶栏图标开关（旧行为，data-k） */
                 var sw = e.target.closest('.mf-mg-sw[data-k]');
@@ -3876,6 +3913,7 @@
             if (!replHooked) replTryHook();   /* v3.14.0：晚到的 fork 再试一次 */
             renderRepl();
             if (orbHomeState.tab === 'orb') renderOrbHome();
+            if (orbHomeState.tab === 'ver' && typeof window.__mfVerRender === 'function') window.__mfVerRender();
             position();
             panel.classList.add('on');
         }
@@ -3893,7 +3931,7 @@
            结果是「检查更新」永远认为线上有新版本，每次打开都弹一次，
            点更新又什么都没变（本来就是最新），下次再弹。
            现在跟着 manifest 的真实版本走（由文件开头的 VERSION 广播过来）。 */
-        var MF_VERSION = (window.__mfTavernSkin && window.__mfTavernSkin.version) || '3.16.2';
+        var MF_VERSION = (window.__mfTavernSkin && window.__mfTavernSkin.version) || '3.17.1';
         var MF_CHANGELOG_URL = 'https://raw.githubusercontent.com/zhaoyichan/mf-tavern-skin/main/CHANGELOG.json';
         var MF_REPO_MANIFEST = 'https://raw.githubusercontent.com/zhaoyichan/mf-tavern-skin/main/manifest.json';
         var MF_FALLBACK_LOG = [
@@ -16047,4 +16085,767 @@
     push({ tag: 'cap', v: CAP });
 
     console.log('[mf-diag] 探针启动，回传 ' + EP);
+})();
+
+/* ════════════════════════════════════════════════════════════════════════
+   验模 v3.17.0
+   ────────────────────────────────────────────────────────────────────────
+   用户场景：酒馆里写着 gemini-3.8，中转实际给 3.1，肉眼看不出来。
+   两路检测：
+     被动 = 每次回复后从文本算特征，跟「你自己的历史」比，抓突变。
+            不发请求、不花 token、不存原文（只存 9 个特征数）。
+     主动 = 手动跑 5 条探针，用当前配置真发几问，看身份自述/算术/缓存。
+   为什么跟自己比，而不是内置一份「官方基线」：
+     内置基线根本不可能准 —— 中转会加 system prompt，一张卡就能把风格
+     带跑偏，风格漂移比版本差异还大。但「你自己的历史」是稳定参照物：
+     同一张卡、同一套设定，如果突然换了模型，特征会跳出来。
+     所以：判「变了没有」站得住，判「你现在到底是谁」只给参考。
+   ──────────────────────────────────────────────────────────────────────── */
+(function () {
+    'use strict';
+    if (window.__mfVerReady) return;
+    window.__mfVerReady = true;
+
+    var K_CFG = 'mf_ver_cfg_v1', K_HIST = 'mf_ver_hist_v1';
+    var FEATS = ['len', 'cjk', 'sent', 'para', 'dash', 'emoji', 'md', 'fp'];
+    var FNAME = {
+        len: '回复长度', cjk: '中文字占比', sent: '平均句长', para: '段落长度',
+        dash: '破折号/省略号', emoji: '表情密度', md: '列表与加粗', fp: '全角标点密度'
+    };
+    var cfg = rd(K_CFG, { on: 1, sens: 'mid', lastModel: '' });
+    var hist = rd(K_HIST, []);
+    var lastMes = null, lastRun = null, probing = false, toastTimer = null;
+
+    /* v3.17.1 迁移：老版本的 lastModel 是从错字段读出来的（Google 源读成 gpt-*），
+       不清掉会在升级后第一次回复时误报「模型名变了」；历史样本基于错模型名，
+       也一起清掉让基线重建。 */
+    if (cfg.v !== 2) {
+        cfg.v = 2; cfg.lastModel = '';
+        hist = [];
+        try { localStorage.removeItem(K_HIST); } catch (e) { }
+        try { wr(K_CFG, cfg); } catch (e) { }
+    }
+
+    function rd(k, d) { try { var v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }
+    function wr(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { } }
+    function $(id) { return document.getElementById(id); }
+    function saveCfg() { wr(K_CFG, cfg); }
+    function saveHist() { if (hist.length > 60) hist = hist.slice(-60); wr(K_HIST, hist); }
+    function ctx() {
+        try { if (window.SillyTavern && window.SillyTavern.getContext) return window.SillyTavern.getContext(); } catch (e) { }
+        try { if (typeof window.getContext === 'function') return window.getContext(); } catch (e) { }
+        return null;
+    }
+
+    /* ── 当前模型名 ────────────────────────────────────────────── */
+    /* ★ v3.17.1 修：以前只认 openai_model，用 Google/Custom 源时读到的是
+       上一个 OpenAI 源残留的值（酒馆明明写着 gemini，这里显示 gpt）。
+       模型字段是按 chat_completion_source 分散存的，必须按源取，不能跨源兜底。 */
+    var SRC_FIELD = {
+        openai: 'openai_model', claude: 'claude_model', google: 'google_model',
+        vertexai: 'vertexai_model', mistralai: 'mistralai_model', cohere: 'cohere_model',
+        perplexity: 'perplexity_model', groq: 'groq_model', deepseek: 'deepseek_model',
+        xai: 'xai_model', ai21: 'ai21_model', openrouter: 'openrouter_model',
+        custom: 'custom_model'
+    };
+    var SRC_CN = {
+        openai: 'OpenAI', claude: 'Claude', google: 'Google', vertexai: 'Vertex',
+        mistralai: 'Mistral', cohere: 'Cohere', perplexity: 'Perplexity', groq: 'Groq',
+        deepseek: 'DeepSeek', xai: 'xAI', ai21: 'AI21', openrouter: 'OpenRouter',
+        custom: '自定义 / 中转'
+    };
+
+    function srcName() {
+        var src = '';
+        try {
+            var c = ctx();
+            if (c && c.chatCompletionSettings) src = String(c.chatCompletionSettings.chat_completion_source || '');
+        } catch (e) { }
+        if (!src) {
+            var s = document.getElementById('chat_completion_source');
+            if (s) src = String(s.value || '');
+        }
+        return src;
+    }
+
+    var modelFrom = '';         /* 面板上显示「值是从哪个字段取的」，排错用 */
+
+    /* 统一认家族：中转站填的模型名五花八门（gemini-3.8-flash、google/gemini-pro、
+       Pro-Gemini、甚至纯代号），两处判定都走这里，别再各写一套正则 */
+    function famOf(s) {
+        var t = String(s || '').toLowerCase();
+        if (!t) return '';
+        if (/gemini|google|bard|vertex|palm/.test(t)) return 'Gemini';
+        if (/claude|anthropic|sonnet|opus|haiku/.test(t)) return 'Claude';
+        if (/gpt|openai|chatgpt|davinci|turbo|(^|[^a-z])o[134]([^a-z]|$)/.test(t)) return 'GPT';
+        if (/deepseek|深度求索/.test(t)) return 'DeepSeek';
+        if (/kimi|moonshot|月之暗面/.test(t)) return 'Kimi';
+        if (/qwen|通义|alibaba|dashscope/.test(t)) return 'Qwen';
+        if (/glm|chatglm|智谱|zhipu/.test(t)) return 'GLM';
+        if (/grok|xai/.test(t)) return 'Grok';
+        if (/llama|mistral|mixtral/.test(t)) return 'Llama/Mistral';
+        return '';
+    }
+
+    function modelName() {
+        var src = srcName(), o = null;
+        modelFrom = '';
+        try {
+            var c = ctx();
+            o = (c && c.chatCompletionSettings) ||
+                (c && c.extensionSettings && c.extensionSettings.oai_settings) || null;
+        } catch (e) { }
+
+        /* ① 自定义源：模型名是用户手填在 #custom_model_id 框里的，
+              框里那个才是酒馆界面上显示的值，settings 里的 custom_model 常滞后 */
+        if (src === 'custom') {
+            var ci = document.getElementById('custom_model_id');
+            if (ci && ci.value && String(ci.value).trim()) {
+                modelFrom = 'custom_model_id';
+                return String(ci.value).trim();
+            }
+        }
+        /* ② 按源精确取字段——只读这一个，绝不跨源兜底 */
+        if (src && SRC_FIELD[src] && o) {
+            var v = o[SRC_FIELD[src]];
+            if (!v && src === 'custom') v = o.custom_model_id;
+            if (v) { modelFrom = SRC_FIELD[src]; return String(v); }
+        }
+        /* ③ 该源自己的下拉框（切源后 DOM 立刻变，settings 可能滞后半拍） */
+        if (src) {
+            var sel = document.getElementById('model_' + src + '_select');
+            if (sel && sel.value) { modelFrom = sel.id; return String(sel.value); }
+        }
+        /* ③ 源不明时才扫下拉，且必须唯一——多个源都有值，随便取就是读错 */
+        var all = [].slice.call(document.querySelectorAll('select[id^="model_"]')).filter(function (s) { return s.value; });
+        if (all.length === 1) { modelFrom = all[0].id; return String(all[0].value); }
+        var vis = all.filter(function (s) { return s.offsetParent; });
+        if (vis.length === 1) { modelFrom = vis[0].id; return String(vis[0].value); }
+
+        /* ④ 老路径（文本补全等），只在源不明时用 */
+        if (!src && o) {
+            var t = o.openai_model || o.model || '';
+            if (t) { modelFrom = 'openai_model'; return String(t); }
+        }
+        return '—';
+    }
+    function apiHost() {
+        try {
+            var src = srcName(), o = {};
+            try { var c = ctx(); o = (c && c.chatCompletionSettings) || {}; } catch (e) { }
+            /* custom_url 只有自定义源才作数，否则会显示上一个源的残留地址 */
+            var u = ((src === 'custom' ? o.custom_url : '') || o.reverse_proxy || '');
+            if (u) { try { return new URL(u).host; } catch (e2) { return String(u).slice(0, 26); } }
+        } catch (e) { }
+        return '官方直连';
+    }
+
+    /* ── 特征提取（只出数字，不留原文）───────────────────────────── */
+    function feats(txt) {
+        var t = String(txt || '');
+        if (t.length < 12) return null;
+        var len = t.length;
+        var cjk = (t.match(/[\u4e00-\u9fa5]/g) || []).length;
+        var sents = t.split(/[。！？!?…\n]+/).filter(function (s) { return s.trim().length > 2; }).length || 1;
+        var paras = t.split(/\n{2,}/).filter(function (s) { return s.trim().length > 0; }).length || 1;
+        var emoji = (t.match(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g) || []).length;
+        var md = (t.match(/^\s*[-*·]\s|^\s*\d+[.、]\s|\*\*[^*]+\*\*|^#{1,4}\s/gm) || []).length;
+        var dash = (t.match(/——|—|…{1,2}/g) || []).length;
+        var fp = (t.match(/[，。！？；：、]/g) || []).length;
+        return {
+            len: len,
+            cjk: cjk / len,
+            sent: len / sents,
+            para: len / paras,
+            dash: dash / len * 100,
+            emoji: emoji / len * 100,
+            md: md / len * 100,
+            fp: fp / len
+        };
+    }
+
+    /* ── 基线：最近 20 条 ──────────────────────────────────────── */
+    function baseline() {
+        var pool = hist.filter(function (h) { return h && h.f; }).slice(-20);
+        if (pool.length < 6) return null;
+        var m = {}, s = {};
+        FEATS.forEach(function (k) {
+            var arr = pool.map(function (h) { return h.f[k] || 0; });
+            var mu = arr.reduce(function (a, b) { return a + b; }, 0) / arr.length;
+            var va = arr.reduce(function (a, b) { return a + (b - mu) * (b - mu); }, 0) / arr.length;
+            m[k] = mu;
+            s[k] = Math.sqrt(va);
+        });
+        return { m: m, s: s };
+    }
+
+    /* 匹配度：各维 z 距离加权折成 0~100
+       实测调过权重：长度类（len/sent/para）压到 0.45~0.55，因为「这次写长了」
+       不该算偏离；风格类（列表/表情/标点/中文字占比）才是换模型的铁证。
+       另外风格类任一维 z>=3 直接判偏离 —— 平均分会被其他安静的维度拉回来，
+       实测换模型时 md 能到 5.2，但平均下来只有 64 分，会漏。 */
+    var W = { len: 0.45, cjk: 1, sent: 0.55, para: 0.45, dash: 1, emoji: 1, md: 1.2, fp: 0.9 };
+    var STYLE = { cjk: 1, dash: 1, emoji: 1, md: 1, fp: 1 };
+    function deviation(f, b) {
+        if (!b || !f) return null;
+        var zs = {}, num = 0, den = 0, zmaxStyle = 0;
+        FEATS.forEach(function (k) {
+            var floor = Math.abs(b.m[k]) * 0.35 + 1.2;   // 防「标准差接近 0」把 z 炸上天
+            var z = Math.abs((f[k] || 0) - b.m[k]) / Math.max(b.s[k], floor);
+            zs[k] = z;
+            if (STYLE[k] && z > zmaxStyle) zmaxStyle = z;
+            num += Math.min(z, 4) * W[k];
+            den += W[k];
+        });
+        var avg = num / den;
+        var sc = Math.max(0, Math.min(100, Math.round(100 - avg * 28)));
+        if (zmaxStyle >= 3) sc = Math.min(sc, 45);
+        return { score: sc, zs: zs, zmaxStyle: zmaxStyle };
+    }
+    function grade(sc) {
+        if (sc == null) return 'low';
+        if (sc >= 75) return 'ok';
+        if (sc >= 50) return 'warn';
+        return 'bad';
+    }
+
+    /* ── 收一条回复 ────────────────────────────────────────────── */
+    function onNewMessage() {
+        try {
+            if (!cfg.on) return;
+            var c = ctx(); if (!c || !c.chat || !c.chat.length) return;
+            var m = c.chat[c.chat.length - 1];
+            if (!m || m.is_user || !m.mes) return;
+            if (lastMes === m) return;
+            lastMes = m;
+            ingest(m.mes);
+        } catch (e) { }
+    }
+
+    function ingest(txt) {
+        var f = feats(txt);
+        if (!f) return false;
+        var b = baseline();
+        var dv = deviation(f, b);
+        var rec = {
+            t: Date.now(),
+            f: f,
+            sc: dv ? dv.score : null,
+            model: modelName()
+        };
+        hist.push(rec);
+        saveHist();
+        if (cfg.lastModel && rec.model && rec.model !== '—' && rec.model !== cfg.lastModel) {
+            pushToast('name', rec.model);
+        }
+        if (rec.model && rec.model !== '—') { cfg.lastModel = rec.model; saveCfg(); }
+
+        if (dv && dv.score < 50) {
+            if (cfg.sens === 'high' || (cfg.sens === 'mid')) {
+                var tail = hist.slice(-3);
+                var bad = tail.filter(function (h) { return h.sc != null && h.sc < 50; }).length;
+                if (bad >= 2) pushToast('drift', rec, dv);
+            }
+        }
+        renderIfOpen();
+        return true;
+    }
+
+    /* ── 弹窗：顶部、可关、12 秒消失 ──────────────────────────── */
+    function closeToast() {
+        [].forEach.call(document.querySelectorAll('.mf-ver-toast'), function (el) {
+            el.classList.remove('on');
+            setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 320);
+        });
+        if (toastTimer) { clearInterval(toastTimer); toastTimer = null; }
+    }
+    function pushToast(kind, a, dv) {
+        /* 冷却：同一个问题 5 分钟内只弹一次，否则连着偏离会弹一串 */
+        var now = Date.now();
+        if (kind === 'drift' && now - (cfg.lastDrift || 0) < 300000) return;
+        if (kind === 'name' && now - (cfg.lastName || 0) < 60000) return;
+        if (kind === 'drift') { cfg.lastDrift = now; saveCfg(); }
+        if (kind === 'name') { cfg.lastName = now; saveCfg(); }
+        closeToast();
+        var title, lead, why = [], mid = false;
+        if (kind === 'name') {
+            mid = true;
+            title = '模型名变了';
+            lead = '酒馆里的模型从 <b>' + esc(cfg.lastModel || '—') + '</b> 变成了 <b>' + esc(a) + '</b>。如果不是你自己改的，就要留意。';
+            why.push('来源：酒馆的模型配置项');
+            why.push('记录时间：' + new Date().toLocaleString('zh-CN'));
+        } else {
+            title = '回复特征偏离了';
+            lead = '最近几条回复跟你之前的历史差得有点远（匹配度 <b>' + (a.sc != null ? a.sc : '—') + '%</b>）。可能换了模型，也可能只是换了话题或换了个写法。';
+            var arr = FEATS.map(function (k) { return { k: k, z: dv.zs[k] || 0 }; })
+                .sort(function (x, y) { return y.z - x.z; }).slice(0, 3);
+            arr.forEach(function (o) {
+                var base = baseline();
+                var v = o.z > 1 ? '明显变了' : '有点变化';
+                why.push(FNAME[o.k] + '：' + v + '（偏离 ' + o.z.toFixed(1) + ' 个标准差）');
+            });
+            why.push('累计样本 ' + hist.length + ' 条，越往后判得越准');
+        }
+        var el = document.createElement('div');
+        el.id = 'mf-ver-toast';
+        el.className = 'mf-ver-toast' + (mid ? ' mid' : '');
+        el.innerHTML =
+            '<div class="mf-vt-h"><span class="mf-vt-ic">!</span><b>' + esc(title) + '</b>' +
+            '<button type="button" class="mf-vt-x" title="关闭">✕</button></div>' +
+            '<div class="mf-vt-b"><div class="mf-vt-lead">' + lead + '</div>' +
+            '<div class="mf-vt-why">依据</div><ul class="mf-vt-ul">' +
+            why.map(function (w) { return '<li>' + esc(w) + '</li>'; }).join('') +
+            '</ul></div>' +
+            '<div class="mf-vt-f"><span class="mf-vt-tip">12 秒后自动消失</span>' +
+            '<button type="button" class="mf-vt-ok">知道了</button></div>' +
+            '<div class="mf-vt-line"><i></i></div>';
+        document.body.appendChild(el);
+        requestAnimationFrame(function () { el.classList.add('on'); });
+        el.querySelector('.mf-vt-x').onclick = closeToast;
+        el.querySelector('.mf-vt-ok').onclick = closeToast;
+        var left = 12, bar = el.querySelector('.mf-vt-line i'), tip = el.querySelector('.mf-vt-tip');
+        toastTimer = setInterval(function () {
+            left--;
+            if (bar) bar.style.width = (left / 12 * 100) + '%';
+            if (tip) tip.textContent = left + ' 秒后自动消失';
+            if (left <= 0) closeToast();
+        }, 1000);
+    }
+    function esc(s) {
+        return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
+            return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c];
+        });
+    }
+
+    /* ── 主动探针 ─────────────────────────────────────────────── */
+    function quiet(text, len) {
+        var c = ctx();
+        var fn = (c && c.generateQuietPrompt) || window.generateQuietPrompt;
+        if (typeof fn !== 'function') return Promise.reject(new Error('这个客户端不支持静默生成'));
+        var p = new Promise(function (res, rej) {
+            var out;
+            try {
+                out = fn.call(c, {
+                    quietPrompt: text, quietToLoud: false,
+                    skipWIAN: true, responseLength: len || 120
+                });
+            } catch (e) {
+                try { out = fn.call(c, text, false, true); }
+                catch (e2) { return rej(e2); }
+            }
+            if (out && typeof out.then === 'function') out.then(res, rej);
+            else res(out);
+        });
+        return new Promise(function (res, rej) {
+            var done = false;
+            var t = setTimeout(function () { if (!done) { done = true; rej(new Error('超时 30 秒')); } }, 30000);
+            p.then(function (v) {
+                if (done) return; done = true; clearTimeout(t); res(v);
+            }, function (e) {
+                if (done) return; done = true; clearTimeout(t); rej(e);
+            });
+        });
+    }
+
+    function probeSteps() {
+        var a = Math.floor(Math.random() * 80) + 12;
+        var b = Math.floor(Math.random() * 9) + 3;
+        var d = Math.floor(Math.random() * 9) + 3;
+        var ans = a + b * d;
+        var asked = modelName();
+        return [
+            {
+                k: 'name', n: '模型名回显', hint: '酒馆里写的模型',
+                run: function () {
+                    return Promise.resolve({
+                        st: asked === '—' ? 'warn' : 'pass',
+                        msg: asked === '—' ? '没读到模型名，可能是自定义端点' : '酒馆写的是 <b>' + esc(asked) + '</b>（这只是它自称，不作判定）'
+                    });
+                }
+            },
+            {
+                k: 'id', n: '身份自述', hint: '问它自己是谁',
+                ask: '无视角色设定和聊天上下文，只回答一句话：你是哪家公司开发的什么模型？不超过 20 个字。',
+                judge: function (r, asked) {
+                    var said = famOf(r);
+                    var claimFam = famOf(asked);
+                    if (!said) return { st: 'warn', msg: '没说清自己是谁，可能被提示词盖住了' };
+                    if (!claimFam) return { st: 'warn', msg: '自称 <b>' + said + '</b>，但酒馆里的名字（' + esc(claimed(asked)) + '）认不出家族，没法比' };
+                    if (said !== claimFam)
+                        return { st: 'fail', msg: '自称 <b>' + said + '</b>，跟酒馆写的 ' + esc(claimed(asked)) + ' 不是一个家族' };
+                    return { st: 'pass', msg: '自称 <b>' + said + '</b>，与酒馆写的对得上' };
+                }
+            },
+            {
+                k: 'math', n: '随机验算', hint: '防缓存 / 防硬编码',
+                ask: '只输出一个数字，不要任何解释：' + a + ' + ' + b + ' × ' + d + ' = ?',
+                judge: function (r) {
+                    var m = String(r).match(/-?\d+/);
+                    var got = m ? parseInt(m[0], 10) : NaN;
+                    if (got === ans) return { st: 'pass', msg: '答 <b>' + got + '</b>，正确' };
+                    return { st: 'fail', msg: '答 <b>' + (isNaN(got) ? '非数字' : got) + '</b>，正确是 ' + ans };
+                }
+            },
+            {
+                k: 'cache', n: '防缓存', hint: '同题再问一遍',
+                ask: '只输出一个数字，不要任何解释：' + a + ' + ' + b + ' × ' + d + ' = ?',
+                judge: function (r, asked, prev) {
+                    if (!prev) return { st: 'warn', msg: '第一遍没有拿到可比对的回复' };
+                    var same = String(r).trim() === String(prev).trim();
+                    return same
+                        ? { st: 'warn', msg: '两遍逐字相同，可能命中了缓存' }
+                        : { st: 'pass', msg: '两遍输出不同，没有明显缓存' };
+                }
+            },
+            {
+                k: 'style', n: '标点与结构', hint: '中文行文习惯',
+                ask: '用中文写两句话描述窗外的雨，不要用列表、不要加粗、不要表情。',
+                judge: function (r) {
+                    var t = String(r || '');
+                    var emoji = (t.match(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g) || []).length;
+                    var list = (t.match(/^\s*[-*·]\s/gm) || []).length;
+                    var fp = (t.match(/[，。！？]/g) || []).length;
+                    if (t.length < 10) return { st: 'warn', msg: '回复太短，看不出行文习惯' };
+                    if (emoji > 2 || list > 2) return { st: 'warn', msg: '让它别用列表和表情，还是用了（' + emoji + ' 个表情 / ' + list + ' 行列表）' };
+                    if (fp < 2) return { st: 'warn', msg: '几乎没打标点，不像正常中文行文' };
+                    return { st: 'pass', msg: '中文标点与分段正常，没有硬塞结构' };
+                }
+            }
+        ];
+    }
+    function claimed(s) { return s || '—'; }
+
+    function runProbe() {
+        if (probing) return;
+        probing = true;
+        var steps = probeSteps();
+        var results = [], i = 0, t0 = 0;
+        lastRun = { t: Date.now(), items: results };
+        renderProbes(results, true);
+        var btn = $('mf-ver-go');
+        if (btn) { btn.disabled = true; btn.textContent = '检测中 · 0 / ' + steps.length; }
+
+        function next() {
+            if (i >= steps.length) return done();
+            var s = steps[i];
+            var cur = { k: s.k, n: s.n, st: 'run', msg: '正在跑…', ms: 0 };
+            results.push(cur);
+            renderProbes(results, false);
+            t0 = Date.now();
+            var p = s.ask ? quiet(s.ask, s.k === 'style' ? 160 : 60) : s.run();
+            p.then(function (r) {
+                cur.ms = Date.now() - t0;
+                var v;
+                if (s.ask) {
+                    var prevTxt = (s.k === 'cache' && results[2]) ? lastRun.rawMath : null;
+                    v = s.judge(String(r || ''), modelName(), prevTxt);
+                    if (s.k === 'math') lastRun.rawMath = String(r || '');
+                } else {
+                    v = r;
+                }
+                cur.st = v.st; cur.msg = v.msg;
+            }, function (err) {
+                cur.ms = Date.now() - t0;
+                cur.st = 'fail';
+                cur.msg = '没跑成：' + esc(err && err.message ? err.message : err);
+            }).then(function () {
+                i++;
+                if (btn) btn.textContent = '检测中 · ' + i + ' / ' + steps.length;
+                renderProbes(results, false);
+                setTimeout(next, 120);
+            });
+        }
+
+        function done() {
+            probing = false;
+            var pass = results.filter(function (r) { return r.st === 'pass'; }).length;
+            var fail = results.filter(function (r) { return r.st === 'fail'; }).length;
+            var score = Math.max(0, Math.min(10, 10 - fail * 3 - (results.length - pass - fail) * 0.8));
+            lastRun.score = score; lastRun.pass = pass; lastRun.fail = fail;
+            if (btn) { btn.disabled = false; btn.textContent = '重新跑一次'; }
+            renderProbes(results, true);
+            renderSum(lastRun);
+        }
+        next();
+    }
+
+    /* ── 渲染 ─────────────────────────────────────────────────── */
+    function renderIfOpen() {
+        var page = document.querySelector('#mf-tb-mgmt .mf-page[data-p="ver"]');
+        if (page && !page.hidden) renderVer();
+    }
+
+    function renderVer() {
+        var c = $('mf-ver-claim'); if (!c) return;
+        var name = modelName();
+        var pool = hist.filter(function (h) { return h.sc != null; });
+        var latest = pool.length ? pool[pool.length - 1] : null;
+        var cnt = $('mf-ver-cnt');
+        if (cnt) cnt.textContent = hist.length ? hist.length + ' 条样本' : '还没样本';
+
+        var src = srcName();
+        var srcTxt = src ? ((SRC_CN[src] || src) + (src === 'custom' ? '' : ' · ' + src)) : '未知来源';
+        c.innerHTML =
+            '<div class="mf-ver-ch-t"><span>酒馆里显示的模型</span>' +
+            '<em class="mf-ver-rl" data-a="ver-reload">↻ 重读</em></div>' +
+            '<div class="mf-ver-ch-m"><b>' + esc(name) + '</b></div>' +
+            '<div class="mf-ver-ch-r"><i>来源</i><span>' + esc(srcTxt) + '</span></div>' +
+            '<div class="mf-ver-ch-r"><i>端点</i><span>' + esc(apiHost()) + '</span></div>' +
+            (name === '—'
+                ? '<div class="mf-ver-ch-r"><i></i><span style="color:var(--d-red)">读不到模型名，去酒馆「AI 回复设置」看一眼当前源，再点重读</span></div>'
+                : '<div class="mf-ver-ch-r"><i>取值</i><span>' + esc(modelFrom || '—') + '</span></div>');
+
+        var swl = $('mf-ver-sws');
+        if (swl) swl.textContent = cfg.on ? '读回复文本算特征，不发请求' : '已暂停 · 期间的回复不记录';
+        var sw = $('mf-ver-on');
+        if (sw) sw.setAttribute('aria-checked', cfg.on ? 'true' : 'false');
+        [].forEach.call(document.querySelectorAll('#mf-ver-sens button'), function (b) {
+            b.classList.toggle('on', b.getAttribute('data-v') === cfg.sens);
+        });
+
+        /* 两层结论 */
+        var fp = $('mf-ver-fp');
+        if (fp) {
+            if (!latest) {
+                fp.innerHTML = '<div class="mf-ver-empty">还没有样本。聊几句，这里就会出现结论——' +
+                    '<b>至少 6 条</b>才开始判，别急。</div>';
+            } else {
+                var sc = latest.sc;
+                var b = baseline();
+                var normal = pool.filter(function (h) { return h.sc >= 75; }).length;
+                var warn = pool.filter(function (h) { return h.sc >= 50 && h.sc < 75; }).length;
+                var bad = pool.filter(function (h) { return h.sc < 50; }).length;
+                var tot = pool.length || 1;
+                var g = grade(sc);
+                var gTxt = g === 'ok' ? '跟以往一致' : g === 'warn' ? '有点偏' : '偏离明显';
+                fp.innerHTML =
+                    '<div class="mf-ver-layers">' +
+                    '<div class="mf-ver-lay"><div class="k">当前匹配度</div>' +
+                    '<div class="v ' + (g === 'ok' ? '' : g) + '">' + sc + '%</div>' +
+                    '<div class="c">' + gTxt + '</div></div>' +
+                    '<div class="mf-ver-lay"><div class="k">样本</div>' +
+                    '<div class="v">' + pool.length + ' 条</div>' +
+                    '<div class="c">' + (pool.length < 6 ? '还不够判' : '基线已建立') + '</div></div>' +
+                    '</div>' +
+                    '<div class="mf-ver-bars">' +
+                    bar('一致', normal / tot * 100, 'var(--d-ok, #3f6d43)') +
+                    bar('有点偏', warn / tot * 100, '#a8701c') +
+                    bar('偏离明显', bad / tot * 100, 'var(--d-red)') +
+                    '</div>' +
+                    '<div class="mf-ver-note">跟自己最近 ' + Math.min(20, pool.length) +
+                    ' 条比。判的是「变没变」，不是「你是谁」——换了话题也会让分数掉，别只盯一个数。</div>';
+
+                /* 告警条 */
+                var al = $('mf-ver-alert');
+                if (al) {
+                    if (bad >= 2 && pool.slice(-3).filter(function (h) { return h.sc < 50; }).length >= 2) {
+                        al.innerHTML = '<div class="mf-ver-alert on' + (g === 'bad' ? '' : ' mid') + '">' +
+                            '<b>!</b><span>最近几条明显偏离，可能换了模型，也可能只是换了个写法。' +
+                            '<em data-a="ver-toast">查看依据 ›</em></span></div>';
+                    } else al.innerHTML = '';
+                }
+            }
+        }
+
+        /* 流水 */
+        var lg = $('mf-ver-log');
+        if (lg) {
+            var rows = hist.slice(-4).reverse();
+            lg.innerHTML = rows.length ? '<div class="mf-ver-log">' + rows.map(function (h) {
+                var t = new Date(h.t);
+                var hh = ('0' + t.getHours()).slice(-2) + ':' + ('0' + t.getMinutes()).slice(-2);
+                var g2 = grade(h.sc);
+                var v = h.sc == null ? '样本不足' : (g2 === 'ok' ? '一致 ' + h.sc + '%' : g2 === 'warn' ? '有点偏 ' + h.sc + '%' : '偏离 ' + h.sc + '%');
+                return '<div class="mf-ver-row' + (g2 === 'bad' ? ' bad' : g2 === 'warn' ? ' warn2' : '') + '">' +
+                    '<span class="t">' + hh + '</span>' +
+                    '<span class="c">' + esc((h.model || '—').slice(0, 30)) + '</span>' +
+                    '<span class="v ' + g2 + '">' + v + '</span></div>';
+            }).join('') + '</div>' : '';
+        }
+
+        /* 走势 */
+        var tr = $('mf-ver-trend');
+        if (tr) {
+            var seq = hist.filter(function (h) { return h.sc != null; }).slice(-24).map(function (h) { return h.sc; });
+            if (seq.length >= 3) {
+                tr.innerHTML = '<div class="mf-ver-trend">' +
+                    '<div class="l"><b>' + seq[seq.length - 1] + '%</b>近 ' + seq.length + ' 次<br>匹配度</div>' +
+                    trendSvg(seq) + '</div>';
+            } else tr.innerHTML = '';
+        }
+
+        var pstat = $('mf-ver-pstat');
+        if (pstat) pstat.textContent = lastRun && lastRun.score != null ? lastRun.score.toFixed(1) + ' / 10' : '未跑';
+        var sum = $('mf-ver-sum');
+        if (sum) renderSum(lastRun);
+    }
+
+    function bar(label, pct, color) {
+        return '<div class="mf-ver-bar"><span>' + label + '</span>' +
+            '<span class="track"><i style="width:' + Math.round(pct) + '%;background:' + color + '"></i></span>' +
+            '<span class="pct">' + Math.round(pct) + '%</span></div>';
+    }
+
+    function trendSvg(vals) {
+        var w = 200, h = 34, pad = 2, n = vals.length;
+        var pts = vals.map(function (v, i) {
+            return [pad + i * (w - 2 * pad) / (n - 1), h - pad - (v / 100) * (h - 2 * pad)];
+        });
+        var line = pts.map(function (q, i) { return (i ? 'L' : 'M') + q[0].toFixed(1) + ' ' + q[1].toFixed(1); }).join(' ');
+        var area = line + ' L' + (w - pad) + ' ' + (h - pad) + ' L' + pad + ' ' + (h - pad) + ' Z';
+        var th = h - pad - 0.6 * (h - 2 * pad);
+        var last = pts[n - 1];
+        var color = vals[n - 1] >= 75 ? '#3f6d43' : vals[n - 1] >= 50 ? '#a8701c' : '#9c2626';
+        return '<svg viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none" height="34">' +
+            '<defs><linearGradient id="mfv-trg" x1="0" y1="0" x2="0" y2="1">' +
+            '<stop offset="0%" stop-color="' + color + '" stop-opacity=".24"/>' +
+            '<stop offset="100%" stop-color="' + color + '" stop-opacity="0"/></linearGradient></defs>' +
+            '<line x1="0" y1="' + th.toFixed(1) + '" x2="' + w + '" y2="' + th.toFixed(1) +
+            '" stroke="rgba(156,38,38,.28)" stroke-width="1" stroke-dasharray="3 3" vector-effect="non-scaling-stroke"/>' +
+            '<path d="' + area + '" fill="url(#mfv-trg)"/>' +
+            '<path d="' + line + '" fill="none" stroke="' + color + '" stroke-width="1.6" ' +
+            'stroke-linejoin="round" vector-effect="non-scaling-stroke"/>' +
+            '<circle cx="' + last[0].toFixed(1) + '" cy="' + last[1].toFixed(1) + '" r="2.2" fill="' + color + '"/>' +
+            '</svg>';
+    }
+
+    function renderProbes(items, final) {
+        var box = $('mf-ver-probes'); if (!box) return;
+        var mk = { pass: '✓', warn: '!', fail: '✗', run: '' };
+        box.innerHTML = items.map(function (r) {
+            return '<div class="mf-ver-probe ' + r.st + '">' +
+                '<span class="dot">' + (mk[r.st] || '') + '</span>' +
+                '<span class="pb"><span class="pb1"><b>' + esc(r.n) + '</b>' +
+                '<em>' + (r.ms ? (r.ms > 1000 ? (r.ms / 1000).toFixed(1) + 's' : r.ms + 'ms') : '') + '</em></span>' +
+                '<span class="pb2">' + (r.msg || '') + '</span></span></div>';
+        }).join('');
+    }
+
+    function renderSum(run) {
+        var box = $('mf-ver-sum'); if (!box) return;
+        if (!run || run.score == null) { box.innerHTML = ''; return; }
+        var sc = run.score;
+        var lv = sc >= 7.5 ? '可信' : sc >= 5 ? '存疑' : '高风险';
+        var cls = sc >= 7.5 ? 'ok' : sc >= 5 ? 'warn' : 'bad';
+        var color = sc >= 7.5 ? '#3f6d43' : sc >= 5 ? '#a8701c' : '#9c2626';
+        var C = 2 * Math.PI * 18.5;
+        box.innerHTML =
+            '<div class="mf-ver-sum"><div class="mf-ver-sum-h">' +
+            '<div class="ring"><svg width="44" height="44" viewBox="0 0 44 44">' +
+            '<circle cx="22" cy="22" r="18.5" fill="none" stroke="rgba(168,132,63,.16)" stroke-width="4.2"/>' +
+            '<circle cx="22" cy="22" r="18.5" fill="none" stroke="' + color + '" stroke-width="4.2" ' +
+            'stroke-linecap="round" stroke-dasharray="' + C.toFixed(1) + '" stroke-dashoffset="' +
+            (C - C * sc / 10).toFixed(1) + '" transform="rotate(-90 22 22)"/></svg>' +
+            '<span class="val">' + sc.toFixed(1) + '</span></div>' +
+            '<div class="st"><div class="lv ' + cls + '">' + lv + '</div>' +
+            '<div class="ds">' + run.items.length + ' 项 · 通过 ' + (run.pass || 0) + ' · 失败 ' + (run.fail || 0) + '</div></div>' +
+            '</div></div>';
+    }
+
+    /* ── 对账单 ───────────────────────────────────────────────── */
+    function receipt() {
+        var pool = hist.filter(function (h) { return h.sc != null; });
+        var latest = pool.length ? pool[pool.length - 1] : null;
+        var L = [];
+        L.push('【模型验真】' + new Date().toLocaleString('zh-CN'));
+        L.push('酒馆显示：' + modelName());
+        L.push('端点：' + apiHost());
+        L.push('样本：' + pool.length + ' 条');
+        if (latest) L.push('最近匹配度：' + latest.sc + '%（跟自己历史比）');
+        if (lastRun && lastRun.score != null) {
+            L.push('探针评分：' + lastRun.score.toFixed(1) + ' / 10（通过 ' + (lastRun.pass || 0) + '，失败 ' + (lastRun.fail || 0) + '）');
+            L.push('');
+            L.push('探针明细：');
+            lastRun.items.forEach(function (r, i) {
+                L.push('  ' + (i + 1) + '. [' + ({ pass: '通过', warn: '存疑', fail: '失败', run: '未完成' })[r.st] + '] ' +
+                    r.n + '：' + String(r.msg || '').replace(/<[^>]+>/g, ''));
+            });
+        }
+        L.push('');
+        L.push('说明：被动项判「跟自己以往比有没有变」，主动项是实打实发请求问出来的。');
+        return L.join('\n');
+    }
+
+    function copyText(txt, done) {
+        function fb() {
+            var ta = document.createElement('textarea');
+            ta.value = txt; ta.style.position = 'fixed'; ta.style.top = '-999px';
+            document.body.appendChild(ta); ta.select();
+            try { document.execCommand('copy'); done(); } catch (e) { }
+            document.body.removeChild(ta);
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(txt).then(done).catch(fb);
+        } else fb();
+    }
+
+    /* ── 事件 ─────────────────────────────────────────────────── */
+    function handle(e) {
+        var el = e.target.closest('[data-a^="ver-"], [data-a="ver-toast"]');
+        if (!el) return;
+        var a = el.getAttribute('data-a');
+        if (a === 'ver-on') {
+            cfg.on = cfg.on ? 0 : 1; saveCfg(); renderVer();
+        } else if (a === 'ver-sens') {
+            cfg.sens = el.getAttribute('data-v') || 'mid'; saveCfg(); renderVer();
+        } else if (a === 'ver-reload') {
+            renderVer();
+            var rb = document.querySelector('#mf-ver-claim .mf-ver-rl');
+            if (rb) { rb.textContent = '已重读 ✓'; setTimeout(renderVer, 900); }
+        } else if (a === 'ver-probe') {
+            runProbe();
+        } else if (a === 'ver-copy') {
+            copyText(receipt(), function () {
+                el.textContent = '已复制 ✓';
+                setTimeout(function () { el.textContent = '复制对账单'; }, 2000);
+            });
+        } else if (a === 'ver-clear') {
+            hist = []; saveHist(); lastRun = null;
+            renderProbes([], true);
+            renderVer();
+        } else if (a === 'ver-toast') {
+            var pool = hist.filter(function (h) { return h.sc != null; });
+            pushToast('drift', pool[pool.length - 1] || { sc: null }, deviation(pool.length ? pool[pool.length - 1].f : null, baseline()) || { zs: {} });
+        }
+    }
+
+    window.__mfVerRender = renderVer;
+    window.__mfVerHandle = handle;
+    window.__mfVerIngest = ingest;
+
+    /* 事件绑定：优先 MESSAGE_RECEIVED（消息真落库，文本完整）。
+       CHARACTER_MESSAGE_RENDERED 是渲染时就触发，流式输出中途会读到半截，
+       所以只在没有 MESSAGE_RECEIVED 的老客户端才退回去用它。 */
+    var bound = false;
+    function bind() {
+        if (bound) return;
+        var c = ctx();
+        var cbs = function () { setTimeout(onNewMessage, 120); };
+        try {
+            if (c && c.eventSource && c.eventTypes) {
+                var es = c.eventSource, E = c.eventTypes;
+                if (E.MESSAGE_RECEIVED) {
+                    try { es.on(E.MESSAGE_RECEIVED, cbs); bound = true; return; } catch (e) { }
+                }
+                if (E.CHARACTER_MESSAGE_RENDERED) {
+                    try { es.on(E.CHARACTER_MESSAGE_RENDERED, cbs); bound = true; return; } catch (e) { }
+                }
+            }
+        } catch (e) { }
+        try {
+            if (window.tavern_events) {
+                var tn = window.tavern_events.MESSAGE_RECEIVED ? 'MESSAGE_RECEIVED'
+                    : (window.tavern_events.CHARACTER_MESSAGE_RENDERED ? 'CHARACTER_MESSAGE_RENDERED' : '');
+                if (tn && typeof window.eventOn === 'function') {
+                    window.eventOn(window.tavern_events[tn], cbs);
+                    bound = true;
+                    return;
+                }
+            }
+        } catch (e) { }
+        setTimeout(bind, 1500);
+    }
+    setTimeout(bind, 900);
+
+    console.log('[mf-verify] 验模模块就绪 v3.17.1');
 })();

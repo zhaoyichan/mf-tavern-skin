@@ -7550,3 +7550,239 @@ body.mf-orb-docked #naw-fab { display:none !important; }
 #mf-tb-mgmt .mf-fold-row:has(.mf-menu-sw[aria-checked="false"]) .mf-grow {
   color:var(--d-ink3); text-decoration:line-through; text-decoration-color:rgba(156,38,38,.45);
 }
+
+/* ═══════════════════════════════════════════════════════════════════
+   验模页 v3.17.0
+   面板只有 300px 出头，所有字号压到 9~11px，行高放宽一点保证能看清。
+   ═══════════════════════════════════════════════════════════════════ */
+#mf-tb-mgmt .mf-ver-claim{
+  border:1px solid var(--d-gold-line);border-radius:10px;padding:8px 10px;margin-bottom:9px;
+  background:linear-gradient(170deg,#fffdf8,var(--d-paper3));
+}
+#mf-tb-mgmt .mf-ver-ch-t{display:flex;align-items:center;justify-content:space-between;margin-bottom:4px}
+#mf-tb-mgmt .mf-ver-ch-t span{font-size:8.5px;letter-spacing:.16em;color:var(--d-gold-dk);font-weight:700}
+#mf-tb-mgmt .mf-ver-ch-t em{font-style:normal;font-size:8px;color:var(--d-ink3)}
+#mf-tb-mgmt .mf-ver-ch-m b{
+  display:block;font-family:var(--d-mono,ui-monospace,monospace);font-size:11.5px;color:var(--d-red-dk);
+  font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+#mf-tb-mgmt .mf-ver-ch-r{display:flex;justify-content:space-between;gap:8px;font-size:8.5px;color:var(--d-ink3);margin-top:3px}
+#mf-tb-mgmt .mf-ver-ch-r span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--d-ink2)}
+
+/* 开关行 */
+#mf-tb-mgmt .mf-ver-swrow{
+  display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:9px;
+  border:1px solid var(--d-line);background:rgba(255,255,255,.45);margin-bottom:6px;
+}
+#mf-tb-mgmt .mf-ver-swl{flex:1;min-width:0}
+#mf-tb-mgmt .mf-ver-swl b{display:block;font-size:10.5px;color:var(--d-ink)}
+#mf-tb-mgmt .mf-ver-swl span{display:block;font-size:8.5px;color:var(--d-ink3);margin-top:1px}
+
+/* 灵敏度 */
+#mf-tb-mgmt .mf-ver-sens{display:flex;align-items:center;gap:6px;margin-bottom:9px;padding:0 2px}
+#mf-tb-mgmt .mf-ver-sensl{font-size:8.5px;color:var(--d-ink3)}
+#mf-tb-mgmt .mf-ver-seg{
+  display:flex;gap:2px;margin-left:auto;border:1px solid var(--d-line2);border-radius:8px;
+  padding:2px;background:rgba(255,255,255,.55);
+}
+#mf-tb-mgmt .mf-ver-seg button{
+  border:none;background:transparent;font-size:8.5px;color:var(--d-ink3);
+  padding:2px 8px;border-radius:6px;cursor:pointer;transition:.14s;line-height:1.5;
+}
+#mf-tb-mgmt .mf-ver-seg button.on{background:var(--d-red);color:#fff5e6;font-weight:700}
+
+/* 两层结论 */
+#mf-tb-mgmt .mf-ver-layers{display:flex;gap:6px;margin-bottom:8px}
+#mf-tb-mgmt .mf-ver-lay{
+  flex:1;min-width:0;border:1px solid var(--d-line);border-radius:8px;padding:6px 8px;
+  background:rgba(255,255,255,.5);
+}
+#mf-tb-mgmt .mf-ver-lay .k{font-size:8px;color:var(--d-ink3);margin-bottom:2px}
+#mf-tb-mgmt .mf-ver-lay .v{font-size:12px;font-weight:700;color:#3f6d43;line-height:1.3}
+#mf-tb-mgmt .mf-ver-lay .v.warn{color:#a8701c}
+#mf-tb-mgmt .mf-ver-lay .v.bad{color:var(--d-red)}
+#mf-tb-mgmt .mf-ver-lay .c{font-size:8px;color:var(--d-ink3);margin-top:1px}
+
+#mf-tb-mgmt .mf-ver-bars{display:flex;flex-direction:column;gap:3px}
+#mf-tb-mgmt .mf-ver-bar{display:flex;align-items:center;gap:6px;font-size:8.5px;color:var(--d-ink2)}
+#mf-tb-mgmt .mf-ver-bar>span:first-child{flex:0 0 46px;text-align:right}
+#mf-tb-mgmt .mf-ver-bar .track{flex:1;height:5px;border-radius:5px;background:var(--d-gold-soft);overflow:hidden}
+#mf-tb-mgmt .mf-ver-bar .track i{display:block;height:100%;border-radius:5px;transition:width .4s}
+#mf-tb-mgmt .mf-ver-bar .pct{flex:0 0 26px;text-align:right;font-family:var(--d-mono,ui-monospace,monospace);color:var(--d-ink3)}
+#mf-tb-mgmt .mf-ver-note{
+  margin-top:7px;padding-top:6px;border-top:1px dashed var(--d-line);
+  font-size:8.5px;color:var(--d-ink3);line-height:1.6;
+}
+#mf-tb-mgmt .mf-ver-empty{
+  border:1px dashed var(--d-line2);border-radius:9px;padding:10px;font-size:9.5px;
+  color:var(--d-ink3);line-height:1.7;background:rgba(255,255,255,.4);margin-bottom:9px;
+}
+#mf-tb-mgmt .mf-ver-empty b{color:var(--d-red)}
+
+/* 告警条 */
+#mf-tb-mgmt .mf-ver-alert{
+  display:none;align-items:flex-start;gap:6px;padding:7px 9px;border-radius:8px;margin-bottom:8px;
+  background:rgba(156,38,38,.07);border:1px solid rgba(156,38,38,.24);
+  font-size:9px;line-height:1.6;color:#7d1d1d;
+}
+#mf-tb-mgmt .mf-ver-alert.on{display:flex;cursor:pointer}
+#mf-tb-mgmt .mf-ver-alert.mid{background:rgba(168,112,28,.07);border-color:rgba(168,112,28,.28);color:#7a5214}
+#mf-tb-mgmt .mf-ver-alert b{font-size:11px;line-height:1.2}
+#mf-tb-mgmt .mf-ver-alert em{
+  font-style:normal;display:block;margin-top:3px;font-weight:700;
+  color:var(--d-red);font-size:8.5px;
+}
+#mf-tb-mgmt .mf-ver-alert.mid em{color:var(--d-gold-dk)}
+
+/* 流水 */
+#mf-tb-mgmt .mf-ver-log{
+  border:1px solid var(--d-line);border-radius:9px;overflow:hidden;
+  background:rgba(255,255,255,.42);margin-bottom:8px;
+}
+#mf-tb-mgmt .mf-ver-row{
+  display:flex;align-items:center;gap:6px;padding:5px 8px;
+  border-bottom:1px dashed var(--d-line);font-size:8.5px;
+}
+#mf-tb-mgmt .mf-ver-row:last-child{border-bottom:none}
+#mf-tb-mgmt .mf-ver-row.bad{background:rgba(156,38,38,.045)}
+#mf-tb-mgmt .mf-ver-row.warn2{background:rgba(168,112,28,.045)}
+#mf-tb-mgmt .mf-ver-row .t{flex:0 0 32px;font-family:var(--d-mono,ui-monospace,monospace);color:var(--d-ink3)}
+#mf-tb-mgmt .mf-ver-row .c{flex:1;min-width:0;color:var(--d-ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#mf-tb-mgmt .mf-ver-row .v{flex:0 0 auto;font-family:var(--d-mono,ui-monospace,monospace);font-weight:600}
+#mf-tb-mgmt .mf-ver-row .v.ok{color:#3f6d43}
+#mf-tb-mgmt .mf-ver-row .v.warn{color:#a8701c}
+#mf-tb-mgmt .mf-ver-row .v.bad{color:var(--d-red)}
+#mf-tb-mgmt .mf-ver-row .v.low{color:var(--d-ink3)}
+
+/* 走势 */
+#mf-tb-mgmt .mf-ver-trend{
+  display:flex;align-items:center;gap:8px;border:1px solid var(--d-line);border-radius:9px;
+  padding:6px 8px;background:rgba(255,255,255,.42);margin-bottom:9px;
+}
+#mf-tb-mgmt .mf-ver-trend .l{
+  flex:0 0 auto;font-size:7.5px;color:var(--d-ink3);text-align:center;line-height:1.4;
+}
+#mf-tb-mgmt .mf-ver-trend .l b{
+  display:block;font-family:var(--d-mono,ui-monospace,monospace);font-size:10.5px;
+  color:var(--d-ink2);font-weight:600;
+}
+#mf-tb-mgmt .mf-ver-trend svg{flex:1;display:block;overflow:visible}
+
+/* 主按钮 */
+#mf-tb-mgmt .mf-ver-go{
+  width:100%;border:1px solid var(--d-red-dk);border-radius:9px;padding:7px;cursor:pointer;
+  font-size:10.5px;font-weight:700;letter-spacing:.08em;color:#fff5e6;
+  background:linear-gradient(170deg,var(--d-red-lt) 0%,var(--d-red) 44%,var(--d-red-dk) 100%);
+  box-shadow:0 2px 0 var(--d-red-dk),0 6px 14px -8px rgba(124,29,29,.55);
+  transition:.14s;margin-bottom:8px;
+}
+#mf-tb-mgmt .mf-ver-go:active{transform:translateY(2px);box-shadow:none}
+#mf-tb-mgmt .mf-ver-go[disabled]{opacity:.6;cursor:default;transform:none}
+
+/* 探针行 */
+#mf-tb-mgmt .mf-ver-probe{
+  display:flex;align-items:flex-start;gap:6px;padding:6px 8px;border-radius:8px;
+  border:1px solid transparent;background:rgba(255,255,255,.5);margin-bottom:4px;
+}
+#mf-tb-mgmt .mf-ver-probe.pass{background:rgba(63,109,67,.055);border-color:rgba(63,109,67,.18)}
+#mf-tb-mgmt .mf-ver-probe.warn{background:rgba(168,112,28,.07);border-color:rgba(168,112,28,.22)}
+#mf-tb-mgmt .mf-ver-probe.fail{background:rgba(156,38,38,.055);border-color:rgba(156,38,38,.2)}
+#mf-tb-mgmt .mf-ver-probe .dot{
+  width:13px;height:13px;flex:0 0 13px;border-radius:50%;margin-top:1px;
+  display:grid;place-items:center;font-size:8.5px;font-weight:700;
+  border:1.5px solid var(--d-line2);color:var(--d-ink3);background:#fff;
+}
+#mf-tb-mgmt .mf-ver-probe.pass .dot{background:#3f6d43;border-color:#3f6d43;color:#fff}
+#mf-tb-mgmt .mf-ver-probe.warn .dot{background:#a8701c;border-color:#a8701c;color:#fff}
+#mf-tb-mgmt .mf-ver-probe.fail .dot{background:var(--d-red);border-color:var(--d-red);color:#fff}
+#mf-tb-mgmt .mf-ver-probe .pb{flex:1;min-width:0;display:block}
+#mf-tb-mgmt .mf-ver-probe .pb1{display:flex;align-items:baseline;gap:5px}
+#mf-tb-mgmt .mf-ver-probe .pb1 b{font-size:10px;font-weight:700;color:var(--d-ink)}
+#mf-tb-mgmt .mf-ver-probe .pb1 em{
+  font-style:normal;font-family:var(--d-mono,ui-monospace,monospace);
+  font-size:8px;color:var(--d-ink3);margin-left:auto;
+}
+#mf-tb-mgmt .mf-ver-probe .pb2{display:block;font-size:8.5px;color:var(--d-ink2);line-height:1.55;margin-top:1px}
+#mf-tb-mgmt .mf-ver-probe.fail .pb2{color:#7d1d1d}
+#mf-tb-mgmt .mf-ver-probe.warn .pb2{color:#7a5214}
+
+/* 总分 */
+#mf-tb-mgmt .mf-ver-sum{
+  border:1px solid var(--d-gold-line);border-radius:9px;padding:8px 10px;margin-top:8px;
+  background:linear-gradient(160deg,#fffdf8,var(--d-paper3));
+}
+#mf-tb-mgmt .mf-ver-sum-h{display:flex;align-items:center;gap:9px}
+#mf-tb-mgmt .mf-ver-sum .ring{width:44px;height:44px;flex:0 0 44px;position:relative}
+#mf-tb-mgmt .mf-ver-sum .ring .val{
+  position:absolute;inset:0;display:grid;place-items:center;
+  font-family:var(--d-mono,ui-monospace,monospace);font-size:12px;font-weight:700;color:var(--d-red-dk);
+}
+#mf-tb-mgmt .mf-ver-sum .lv{font-size:11.5px;font-weight:700;letter-spacing:.08em}
+#mf-tb-mgmt .mf-ver-sum .lv.ok{color:#3f6d43}
+#mf-tb-mgmt .mf-ver-sum .lv.warn{color:#a8701c}
+#mf-tb-mgmt .mf-ver-sum .lv.bad{color:var(--d-red)}
+#mf-tb-mgmt .mf-ver-sum .ds{font-size:8.5px;color:var(--d-ink2);margin-top:2px}
+
+/* ── 异常弹窗：顶部、可关、12 秒消失 ── */
+.mf-ver-toast{
+  position:fixed;top:14px;left:50%;z-index:2147483000;
+  width:340px;max-width:calc(100vw - 24px);
+  transform:translateX(-50%) translateY(-150%);opacity:0;pointer-events:none;
+  background:linear-gradient(180deg,#fffdf8,#faf2e5);
+  border:1px solid rgba(156,38,38,.42);border-radius:13px;
+  box-shadow:0 18px 46px -16px rgba(80,40,20,.5),0 2px 8px rgba(80,40,20,.1);
+  transition:transform .3s cubic-bezier(.2,.8,.3,1),opacity .26s;
+  overflow:hidden;font-family:inherit;
+}
+.mf-ver-toast.on{transform:translateX(-50%) translateY(0);opacity:1;pointer-events:auto}
+.mf-ver-toast.mid{border-color:rgba(168,112,28,.5)}
+.mf-ver-toast .mf-vt-h{
+  display:flex;align-items:center;gap:7px;padding:9px 11px 7px;
+  background:linear-gradient(180deg,rgba(156,38,38,.09),transparent);
+  border-bottom:1px solid rgba(125,95,42,.2);
+}
+.mf-ver-toast.mid .mf-vt-h{background:linear-gradient(180deg,rgba(168,112,28,.11),transparent)}
+.mf-ver-toast .mf-vt-ic{
+  width:16px;height:16px;flex:0 0 16px;border-radius:50%;background:#9c2626;color:#fff;
+  display:grid;place-items:center;font-size:10px;font-weight:700;
+}
+.mf-ver-toast.mid .mf-vt-ic{background:#a8701c}
+.mf-ver-toast .mf-vt-h b{flex:1;font-size:11.5px;color:#5c1212;letter-spacing:.03em}
+.mf-ver-toast.mid .mf-vt-h b{color:#7a5214}
+.mf-ver-toast .mf-vt-x{
+  border:none;background:transparent;color:#9a8975;font-size:13px;cursor:pointer;
+  padding:0 3px;line-height:1;
+}
+.mf-ver-toast .mf-vt-b{padding:9px 11px 8px}
+.mf-ver-toast .mf-vt-lead{font-size:10px;line-height:1.7;color:#6d5d4b;margin-bottom:8px}
+.mf-ver-toast .mf-vt-lead b{color:#9c2626}
+.mf-ver-toast .mf-vt-why{font-size:8.5px;letter-spacing:.16em;color:#7d5f2a;font-weight:700;margin-bottom:4px}
+.mf-ver-toast .mf-vt-ul{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:3px}
+.mf-ver-toast .mf-vt-ul li{
+  font-size:9px;line-height:1.6;color:#6d5d4b;padding-left:12px;position:relative;
+}
+.mf-ver-toast .mf-vt-ul li::before{
+  content:'·';position:absolute;left:3px;top:-1px;color:#9c2626;font-weight:700;
+}
+.mf-ver-toast .mf-vt-f{display:flex;align-items:center;gap:8px;padding:6px 11px 8px}
+.mf-ver-toast .mf-vt-tip{font-size:8.5px;color:#9a8975;flex:1}
+.mf-ver-toast .mf-vt-ok{
+  border:1px solid #7d1d1d;background:#9c2626;color:#fff5e6;font-size:9.5px;font-weight:700;
+  padding:4px 11px;border-radius:7px;cursor:pointer;
+}
+.mf-ver-toast .mf-vt-ok:hover{background:#7d1d1d}
+.mf-ver-toast .mf-vt-line{height:2px;background:rgba(168,132,63,.14)}
+.mf-ver-toast .mf-vt-line i{
+  display:block;height:100%;width:100%;background:#9c2626;transition:width .9s linear;
+}
+.mf-ver-toast.mid .mf-vt-line i{background:#a8701c}
+
+/* v3.17.1 模型名「重读」——读错时的救命按钮 */
+#mf-tb-mgmt .mf-ver-ch-t em.mf-ver-rl{
+  font-style:normal;font-size:8px;color:var(--d-red-dk);cursor:pointer;
+  border:1px solid rgba(156,38,38,.28);border-radius:5px;padding:1px 5px;
+  background:rgba(156,38,38,.05);transition:.14s;
+}
+#mf-tb-mgmt .mf-ver-ch-t em.mf-ver-rl:active{background:rgba(156,38,38,.16)}
+/* 来源行跟端点行同一套排版，但颜色压淡，不抢模型名的视觉 */
+#mf-tb-mgmt .mf-ver-ch-r i{font-style:normal;flex:0 0 22px;color:var(--d-ink3)}
