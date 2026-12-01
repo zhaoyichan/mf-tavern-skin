@@ -7505,3 +7505,14 @@ body.mf-orb-docked #naw-fab { display:none !important; }
   font-size:9px;color:var(--d-gold-dk);font-family:var(--d-mono);font-weight:500;
   background:rgba(168,132,63,.10);border-radius:4px;padding:1px 4px;
 }
+
+/* ── v3.16.1 菜单折叠区更好点 ── */
+#mf-tb-mgmt .mf-menu-fold > .mf-mg-hint { -webkit-tap-highlight-color:transparent; }
+#mf-tb-mgmt .mf-menu-fold > .mf-mg-hint:active { background:var(--d-gold-line); }
+#mf-tb-mgmt .mf-fold-ar {
+  flex:0 0 auto; width:20px; height:20px; line-height:18px; text-align:center;
+  font-size:13px; border-radius:6px;
+  background:rgba(168,132,63,.12); border:1px solid var(--d-gold-line);
+  color:var(--d-gold-dk);
+}
+#mf-tb-mgmt .mf-menu-fold > .mf-mg-hint:hover .mf-fold-ar { background:rgba(168,132,63,.22); }

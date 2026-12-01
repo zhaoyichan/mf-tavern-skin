@@ -3006,6 +3006,9 @@
             menuItems.forEach(function (it) { if (it.inner) menuHidden[it.key] = 1; });
             wr(KEY_MENU_HID, JSON.stringify(Object.keys(menuHidden)));
         }
+        /* v3.16.1：折叠状态自己记着，重渲染（拨开关会触发）不会把用户展开的组打回去。
+           默认展开 —— 上次改成「只认 ▾」后那颗 10px 的箭头根本点不到，用户以为坏了。 */
+        var foldOpen = { wand: true, opts: true };
         function renderMenuGroups() {
             menuItems = readMenuItems();
             ensureMenuDefault();
@@ -3014,9 +3017,10 @@
             if (!host) return;
             var wand = menuItems.filter(function (x) { return x.scope === 'wand'; });
             var opts = menuItems.filter(function (x) { return x.scope === 'opts'; });
-            function group(title, arr) {
+            function group(title, arr, gk) {
                 var on = arr.filter(function (x) { return !menuHidden[x.key]; }).length;
-                var h = '<div class="mf-menu-fold' + (arr.length ? '' : ' open') + '">' +
+                var open = foldOpen[gk] !== false;
+                var h = '<div class="mf-menu-fold' + (open ? ' open' : '') + '" data-g="' + gk + '">' +
                     '<div class="mf-mg-hint"><span class="mf-grow">' + title + '</span>' +
                     '<span class="mf-fold-cnt">' + on + ' / ' + arr.length + '</span>' +
                     '<span class="mf-fold-ar">▾</span></div><div class="mf-fold-body">';
@@ -3029,7 +3033,7 @@
                 });
                 return h + '</div></div>';
             }
-            host.innerHTML = group('魔法棒菜单', wand) + group('四横菜单', opts);
+            host.innerHTML = group('魔法棒菜单', wand, 'wand') + group('四横菜单', opts, 'opts');
             var st = document.getElementById('mf-menu-stat');
             if (st) st.textContent = '露出 ' + (wand.filter(function (x) { return !menuHidden[x.key]; }).length +
                 opts.filter(function (x) { return !menuHidden[x.key]; }).length) + ' 项';
@@ -3321,10 +3325,10 @@
                 '<span class="mf-fs-v mf-pad-v" data-a="pad0" title="点击恢复默认 3.5%"></span>' +
                 '<button type="button" data-a="pad+" title="正文离两边远一点">+</button>' +
                 '</div></div>' +
-                '<div class="mf-mg-sec"><span class="mf-mg-sec-t">活跃时长</span>' +
+                '<div class="mf-mg-sec"><span class="mf-mg-sec-t">发送次数</span>' +
                 '<div class="mf-fs">' +
-                '<span class="mf-fs-v" id="mf-act-v" title="只记本地，不写设置">—</span>' +
-                '<button type="button" class="mf-fs-w" data-a="act-list" title="按角色看时长">明细</button>' +
+                '<span class="mf-fs-v" id="mf-act-v" title="只统计你在输入框真发出去的消息，重生成不算；只记本地，不写设置">—</span>' +
+                '<button type="button" class="mf-fs-w" data-a="act-list" title="按角色看次数与时长">明细</button>' +
                 '<button type="button" class="mf-fs-w" data-a="act-clear" title="清空统计">清零</button>' +
                 '</div></div>' +
                 /* 图表默认就展开：主人要「阅读页直接看活跃时长图表」 */
@@ -3441,11 +3445,13 @@
                     return;
                 }
 
-                /* v3.15.0 折叠组：只认 ▾ 键，点开关/点名字都不折叠（防误触） */
-                var fa = e.target.closest('.mf-fold-ar');
-                if (fa) {
-                    var fold = fa.closest('.mf-menu-fold');
-                    if (fold) fold.classList.toggle('open');
+                /* v3.16.1 折叠组：整行都能点（含 ▾），开关在 body 里不受影响，不会误触 */
+                var fh = e.target.closest('.mf-menu-fold > .mf-mg-hint');
+                if (fh) {
+                    var fold = fh.parentNode;
+                    fold.classList.toggle('open');
+                    var gk2 = fold.getAttribute('data-g');
+                    if (gk2) foldOpen[gk2] = fold.classList.contains('open');
                     return;
                 }
 
@@ -14992,23 +14998,76 @@
         flush(false);
         try { if (typeof window.__mfActiveRefresh === 'function') window.__mfActiveRefresh(); } catch (e) { }
     }
+    /* ★ v3.16.1 修：原来写的 #send_button / #send 都不存在，真实 id 是 send_but；
+       #send_form 在这个客户端里是 <div>，没有 submit 事件 —— 两路全哑，次数永远 0。
+
+       现在「事件优先，DOM 兜底」，两者只留一个，避免同一条消息记两次：
+         ① eventSource 的 MESSAGE_SENT —— 消息真落进聊天才算，重生成/继续生成天然不算，最准
+         ② 没有这个事件的旧版，才退回 #send_but 点击 + 输入框裸回车
+       ②如果绑了，要求输入框非空，防止点发送按钮触发「继续生成」被误记。 */
+    var sendMode = '';        /* '' 未定 | 'evt' 事件路 | 'dom' 点击路 */
+    var sendBound = {};
+    function bumpFromClick() {
+        var ta = document.getElementById('send_textarea');
+        if (ta && !String(ta.value || '').trim()) return;   /* 空输入 = 继续生成，不算发送 */
+        bumpReq();
+    }
     function bindSend() {
+        if (sendMode === 'evt') return true;   /* 事件路已在，别再绑点击，否则双记 */
         var ok = false;
         try {
-            var form = document.getElementById('send_form') || document.querySelector('#chat form, form');
-            if (form) { form.addEventListener('submit', bumpReq, true); ok = true; }
+            if (!sendBound.btn) {
+                var btn = document.getElementById('send_but') || document.getElementById('send_button');
+                if (btn) { btn.addEventListener('click', bumpFromClick, true); sendBound.btn = 1; ok = true; }
+            } else ok = true;
         } catch (e) { }
         try {
-            var btn = document.getElementById('send_button') || document.getElementById('send') ||
-                document.querySelector('[data-a="option_send"], #option_send, .send-button');
-            if (btn) { btn.addEventListener('click', bumpReq, true); ok = true; }
+            if (!sendBound.ta) {
+                var ta = document.getElementById('send_textarea');
+                if (ta) {
+                    ta.addEventListener('keydown', function (e) {
+                        if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.isComposing) bumpFromClick();
+                    }, true);
+                    sendBound.ta = 1; ok = true;
+                }
+            } else ok = true;
         } catch (e) { }
+        if (ok && !sendMode) sendMode = 'dom';
         return ok;
     }
-    if (!bindSend()) {
-        var tries = 0;
-        var t = setInterval(function () { if (bindSend() || ++tries > 20) clearInterval(t); }, 500);
+    function bindSendEvent() {
+        try {
+            var c = (window.SillyTavern && window.SillyTavern.getContext) ? window.SillyTavern.getContext() : null;
+            if (!c || !c.eventSource || !c.eventTypes) return false;
+            var et = c.eventTypes, es = c.eventSource, done = false;
+            if (et.MESSAGE_SENT) {
+                es.on(et.MESSAGE_SENT, function () { bumpReq(); });
+                done = true;
+            } else if (et.GENERATION_STARTED) {
+                /* 老版本没有 MESSAGE_SENT，只认 normal（用户真发消息） */
+                es.on(et.GENERATION_STARTED, function (type) {
+                    if (type === 'normal' || type === 'send') bumpReq();
+                });
+                done = true;
+            }
+            if (done) { sendMode = 'evt'; }
+            return done;
+        } catch (e) { return false; }
     }
+    if (!bindSendEvent()) {
+        var etries = 0;
+        var eti = setInterval(function () { if (bindSendEvent() || ++etries > 40) clearInterval(eti); }, 800);
+    }
+    /* 给事件路 1.5 秒先手；它没就绪才退回点击路，永远不并存 */
+    setTimeout(function () {
+        if (sendMode === 'evt') return;
+        if (!bindSend()) {
+            var tries = 0;
+            var t = setInterval(function () {
+                if (bindSend() || sendMode === 'evt' || ++tries > 40) clearInterval(t);
+            }, 500);
+        }
+    }, 1500);
 
     setInterval(tick, TICK);
     window.addEventListener('pagehide', function () { flush(true); });
