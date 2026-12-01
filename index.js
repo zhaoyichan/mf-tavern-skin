@@ -128,7 +128,7 @@
 
     if (window.__mfTavernSkin) return;              // 防重复执行
 
-    var VERSION = '3.13.2';
+    var VERSION = '3.16.1';
     var APP = window.__mfTavernSkin = { version: VERSION, modules: {} };
     var LOG = '[米白护眼]';
 
@@ -3006,9 +3006,9 @@
             menuItems.forEach(function (it) { if (it.inner) menuHidden[it.key] = 1; });
             wr(KEY_MENU_HID, JSON.stringify(Object.keys(menuHidden)));
         }
-        /* v3.16.1：折叠状态自己记着，重渲染（拨开关会触发）不会把用户展开的组打回去。
-           默认展开 —— 上次改成「只认 ▾」后那颗 10px 的箭头根本点不到，用户以为坏了。 */
-        var foldOpen = { wand: true, opts: true };
+        /* v3.16.1：默认折叠，点整行（不是只点那颗 ▾）才展开。
+           折叠状态自己记着，拨开关触发重渲染时不会把用户展开的组打回去。 */
+        var foldOpen = { wand: false, opts: false };
         function renderMenuGroups() {
             menuItems = readMenuItems();
             ensureMenuDefault();
@@ -3889,7 +3889,11 @@
            ★ 更新执行只有 runUpdate() 一份，主面板与弹窗共用，绝不写两份。
            ★ 内容文件用 raw.githubusercontent 读，跟版本对比同源；读不到用内联兜底。
            ★ 样式全内联，不依赖 skin.css，避免两份 CSS 同步问题。 */
-        var MF_VERSION = '3.8.0';
+        /* ★ v3.16.1：原来这里写死 '3.8.0'，跟真实版本差了一大截 ——
+           结果是「检查更新」永远认为线上有新版本，每次打开都弹一次，
+           点更新又什么都没变（本来就是最新），下次再弹。
+           现在跟着 manifest 的真实版本走（由文件开头的 VERSION 广播过来）。 */
+        var MF_VERSION = (window.__mfTavernSkin && window.__mfTavernSkin.version) || '3.16.1';
         var MF_CHANGELOG_URL = 'https://raw.githubusercontent.com/zhaoyichan/mf-tavern-skin/main/CHANGELOG.json';
         var MF_REPO_MANIFEST = 'https://raw.githubusercontent.com/zhaoyichan/mf-tavern-skin/main/manifest.json';
         var MF_FALLBACK_LOG = [
@@ -3929,13 +3933,19 @@
 
             var wrap = document.createElement('div');
             wrap.className = 'mfupd-mask';
-            wrap.setAttribute('style', 'position:fixed;inset:0;z-index:999999;background:rgba(30,25,20,.42);' +
-                'display:flex;align-items:center;justify-content:center;padding:20px;box-sizing:border-box;');
+            /* ★ v3.16.1：改成顶部下拉，不再是全屏居中遮罩。
+               圆角卡片贴顶、四周留白，下面留出大片可用区域，随时点空白处也能关。 */
+            wrap.setAttribute('style', 'position:fixed;left:0;right:0;top:0;bottom:0;z-index:999999;' +
+                'background:rgba(30,25,20,.34);display:flex;align-items:flex-start;justify-content:center;' +
+                'padding:10px 12px;box-sizing:border-box;overflow:auto;');
             wrap.innerHTML =
                 '<div class="mfupd-card" style="background:#faf7f0;border:1px solid #b08a5a;border-radius:10px;' +
-                  'max-width:540px;width:100%;max-height:82vh;overflow:auto;padding:20px 22px;' +
+                  'max-width:540px;width:100%;max-height:78vh;overflow:auto;padding:14px 16px 16px;position:relative;' +
                   'font-family:inherit;color:#3a3128;box-shadow:0 8px 30px rgba(0,0,0,.25);">' +
-                  '<div style="font-size:15px;font-weight:600;margin-bottom:2px;">检查更新</div>' +
+                  '<button type="button" data-a="mfupd-cancel" title="关闭" style="position:absolute;right:8px;top:7px;' +
+                    'width:26px;height:26px;line-height:1;padding:0;border:none;background:transparent;' +
+                    'font-size:17px;color:#8d8271;cursor:pointer;border-radius:6px;">✕</button>' +
+                  '<div style="font-size:15px;font-weight:600;margin-bottom:2px;padding-right:28px;">检查更新</div>' +
                   verHtml +
                   '<div style="font-size:12px;color:#6b6155;margin:14px 0 6px;">这次更新了什么</div>' +
                   '<div style="border-top:1px solid #e3d9c8;padding-top:8px;">' + bodyHtml + '</div>' +
@@ -3971,30 +3981,57 @@
             mfUpdModal = wrap;
         }
 
+        /* 带超时的 json 读取：网络卡死时宁可给空值，也不能无限等 */
+        function mfFetchJson(url, ms) {
+            return new Promise(function (resolve) {
+                var done = false, ctl = null;
+                try { ctl = new AbortController(); } catch (e) { }
+                function fin(v) { if (done) return; done = true; clearTimeout(timer); resolve(v); }
+                var timer = setTimeout(function () { try { if (ctl) ctl.abort(); } catch (e) { } fin(null); }, ms || 9000);
+                var opt = { cache: 'no-cache' };
+                if (ctl) opt.signal = ctl.signal;
+                try {
+                    fetch(url, opt).then(function (r) { return r.ok ? r.json() : null; })
+                        .then(fin).catch(function () { fin(null); });
+                } catch (e) { fin(null); }
+            });
+        }
+
         function openUpdateModal() {
-            /* 先出「读取中」弹窗，不白等；读到内容后整体替换 */
+            /* ★ v3.16.1：原来是「全屏居中遮罩 + 无限等 fetch」——
+               网一卡就一直卡在屏幕中间，什么都点不了，只能重启酒馆。
+               现在改成顶部一条小药丸：不挡屏幕、能直接关、12 秒必出结果。 */
             closeUpdateModal();
+            var cancelled = false;
             var wait = document.createElement('div');
-            wait.className = 'mfupd-mask';
-            wait.setAttribute('style', 'position:fixed;inset:0;z-index:999999;background:rgba(30,25,20,.42);' +
-                'display:flex;align-items:center;justify-content:center;padding:20px;box-sizing:border-box;');
-            wait.innerHTML = '<div style="background:#faf7f0;border:1px solid #b08a5a;border-radius:10px;' +
-                'padding:24px 30px;font-size:13px;color:#6b6155;">正在读取更新信息…</div>';
+            wait.className = 'mfupd-top';
+            wait.setAttribute('style', 'position:fixed;left:0;right:0;top:0;z-index:999999;display:flex;' +
+                'justify-content:center;padding:8px 12px;box-sizing:border-box;pointer-events:none;');
+            wait.innerHTML = '<div style="pointer-events:auto;display:flex;align-items:center;gap:10px;' +
+                'background:#2b241c;border:1px solid #6b5a42;border-radius:999px;padding:6px 8px 6px 14px;' +
+                'color:#f3e8d6;font-size:12px;box-shadow:0 6px 20px rgba(0,0,0,.3);font-family:inherit;">' +
+                '<span>正在读取更新信息…</span>' +
+                '<button type="button" data-a="mfupd-cancel" style="border:none;background:rgba(255,255,255,.14);' +
+                'color:#f3e8d6;border-radius:999px;padding:3px 11px;font-size:11px;cursor:pointer;">关闭</button></div>';
             document.body.appendChild(wait);
             mfUpdModal = wait;
+            wait.addEventListener('click', function (ev) {
+                if (ev.target.closest('[data-a="mfupd-cancel"]')) { cancelled = true; closeUpdateModal(); }
+            });
 
-            var remoteVer = '', logItems = null;
-            Promise.all([
-                fetch(MF_REPO_MANIFEST + '?t=' + Date.now(), { cache: 'no-cache' })
-                    .then(function (r) { return r.ok ? r.json() : null; })
-                    .then(function (m) { remoteVer = (m && m.version) || ''; }).catch(function () { }),
-                fetch(MF_CHANGELOG_URL + '?t=' + Date.now(), { cache: 'no-cache' })
-                    .then(function (r) { return r.ok ? r.json() : null; })
-                    .then(function (d) { logItems = (d && d.versions) || null; }).catch(function () { })
-            ]).then(function () {
+            var remoteVer = '', logItems = null, done = false;
+            function finish() {
+                if (done || cancelled) return;
+                done = true;
                 if (!logItems) logItems = MF_FALLBACK_LOG;
                 renderUpdateModal(MF_VERSION, remoteVer, logItems);
-            });
+            }
+            Promise.all([
+                mfFetchJson(MF_REPO_MANIFEST + '?t=' + Date.now(), 9000).then(function (m) { remoteVer = (m && m.version) || ''; }),
+                mfFetchJson(MF_CHANGELOG_URL + '?t=' + Date.now(), 9000).then(function (d) { logItems = (d && d.versions) || null; })
+            ]).then(finish).catch(finish);
+            /* 再兜一层：不管网多慢，12 秒内一定出结果，绝不让这条一直挂着 */
+            setTimeout(finish, 12000);
         }
 
         /* 真正执行更新（唯一一份）。scope: both | art */
