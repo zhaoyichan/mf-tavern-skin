@@ -128,7 +128,7 @@
 
     if (window.__mfTavernSkin) return;              // 防重复执行
 
-    var VERSION = '3.18.0';
+    var VERSION = '3.18.1';
     var APP = window.__mfTavernSkin = { version: VERSION, modules: {} };
     var LOG = '[米白护眼]';
 
@@ -3936,7 +3936,7 @@
            结果是「检查更新」永远认为线上有新版本，每次打开都弹一次，
            点更新又什么都没变（本来就是最新），下次再弹。
            现在跟着 manifest 的真实版本走（由文件开头的 VERSION 广播过来）。 */
-        var MF_VERSION = (window.__mfTavernSkin && window.__mfTavernSkin.version) || '3.18.0';
+        var MF_VERSION = (window.__mfTavernSkin && window.__mfTavernSkin.version) || '3.18.1';
         var MF_CHANGELOG_URL = 'https://raw.githubusercontent.com/zhaoyichan/mf-tavern-skin/main/CHANGELOG.json';
         var MF_REPO_MANIFEST = 'https://raw.githubusercontent.com/zhaoyichan/mf-tavern-skin/main/manifest.json';
         var MF_FALLBACK_LOG = [
@@ -16391,6 +16391,58 @@
         return true;
     }
 
+    /* 统一解析：一遍吃下 JSON 和 SSE / NDJSON 三种形态。
+       TauriTavern 的 /api/backends/chat-completions/generate 是流式的，
+       哪怕请求里写 stream:false 也可能回来一串 data: 行，不能只按 JSON 解析。 */
+    function digest(t) {
+        var out = { model: '', id: '', pt: 0, ct: 0, text: '', ok: false };
+        var s = String(t || '');
+        if (!s) return out;
+        /* TauriTavern 的流式响应可能套一层 {seq, event, data:{...}}，
+           逐层剥到真正带 choices 的那层再读 */
+        function unwrap(o) {
+            var n = 0;
+            while (o && typeof o === 'object' && o.data && typeof o.data === 'object' && n++ < 3) o = o.data;
+            return o;
+        }
+        function eat(o) {
+            o = unwrap(o);
+            if (!o || typeof o !== 'object') return;
+            if (o.model) out.model = o.model;
+            if (o.id) out.id = o.id;
+            if (o.usage) {
+                out.pt = o.usage.prompt_tokens || out.pt;
+                out.ct = o.usage.completion_tokens || out.ct;
+            }
+            var d = o.choices && o.choices[0];
+            if (d) {
+                if (d.delta && typeof d.delta.content === 'string') out.text += d.delta.content;
+                else if (d.message && typeof d.message.content === 'string') out.text += d.message.content;
+                else if (typeof d.text === 'string') out.text += d.text;
+            }
+            try { if (!out.text && o.content[0].text) out.text = o.content[0].text; } catch (e) { }
+        }
+        if (s.charAt(0) === '{') {
+            try {
+                eat(JSON.parse(s));
+                out.ok = !!(out.model || out.text);
+                return out;
+            } catch (e) { }
+        }
+        if (s.indexOf('data:') < 0 && s.indexOf('\n') < 0) return out;
+        var lines = s.split('\n');
+        for (var i = 0; i < lines.length; i++) {
+            var ln = lines[i].trim();
+            if (!ln) continue;
+            var p = ln.indexOf('data:');
+            var body = p >= 0 ? ln.slice(p + 5).trim() : ln;
+            if (!body || body === '[DONE]' || body.charAt(0) !== '{') continue;
+            try { eat(JSON.parse(body)); } catch (e) { }
+        }
+        out.ok = !!(out.model || out.text);
+        return out;
+    }
+
     /* ── 硬证据：hook fetch 读后端原始响应 ──────────────────────
        酒馆所有 chat-completions 请求都从这里过。clone 一份读文本，
        只抽 model / usage / id 三个字段，不存正文、不改返回值、不阻塞主流程。
@@ -16398,29 +16450,8 @@
        ─────────────────────────────────────────────────────────── */
     function inspectResp(txt) {
         if (!txt || txt.length > 3e6) return false;
-        var model = '', id = '', pt = 0, ct = 0;
-        try {
-            if (txt.charAt(0) === '{') {
-                var j = JSON.parse(txt);
-                model = j.model || ''; id = j.id || '';
-                if (j.usage) { pt = j.usage.prompt_tokens || 0; ct = j.usage.completion_tokens || 0; }
-            } else if (txt.indexOf('data:') >= 0) {
-                var lines = txt.split('\n');
-                for (var i = 0; i < lines.length; i++) {
-                    var ln = lines[i];
-                    var p2 = ln.indexOf('data:');
-                    if (p2 < 0) continue;
-                    var body = ln.slice(p2 + 5).trim();
-                    if (!body || body === '[DONE]') continue;
-                    try {
-                        var o = JSON.parse(body);
-                        if (o.model) model = o.model;
-                        if (o.id) id = o.id;
-                        if (o.usage) { pt = o.usage.prompt_tokens || pt; ct = o.usage.completion_tokens || ct; }
-                    } catch (e) { }
-                }
-            }
-        } catch (e) { return false; }
+        var d = digest(txt);
+        var model = d.model, pt = d.pt, ct = d.ct, id = d.id;
         if (!model && !pt) return false;
 
         var claim = modelName();
@@ -16618,39 +16649,57 @@
             method: 'POST', headers: reqHeaders(), body: JSON.stringify(body)
         }).then(function (r) {
             return r.text().then(function (t) {
-                if (!r.ok) throw new Error('HTTP ' + r.status + ' · ' + String(t).slice(0, 140));
-                var j = null;
-                try { j = JSON.parse(t); } catch (e) { return { text: String(t), via: 'api' }; }
-                if (j && j.error) throw new Error(typeof j.error === 'string' ? j.error : (j.error.message || '接口报错'));
-                /* 这里直接记硬证据，不等 fetch hook——那条链是 clone 出来的，
+                if (!r.ok) {
+                    var e1 = new Error('HTTP ' + r.status + ' · ' + String(t).slice(0, 160));
+                    e1.detail = '请求参数：source=' + body.chat_completion_source +
+                        ' model=' + (body.model || '(空)') +
+                        ' url=' + (body.custom_url || body.reverse_proxy || '(无)');
+                    throw e1;
+                }
+                var d = digest(t);
+                /* 硬证据在这里就记下，不等 fetch hook——那条链是 clone 出来的，
                    resolve 时机比这里晚一拍，等它就会判到上一次的数据 */
-                if (j && (j.model || j.usage)) {
+                if (d.model || d.pt) {
                     cfg.seen = {
-                        model: j.model || '', id: j.id || '',
-                        pt: (j.usage && j.usage.prompt_tokens) || 0,
-                        ct: (j.usage && j.usage.completion_tokens) || 0,
+                        model: d.model, id: d.id, pt: d.pt, ct: d.ct,
                         t: Date.now(), claim: modelName()
                     };
                     saveCfg();
                 }
-                var txt = '';
-                try { txt = j.choices[0].message.content || ''; } catch (e) { }
-                if (!txt) { try { txt = j.choices[0].text || ''; } catch (e) { } }
-                return { text: String(txt || ''), via: 'api' };
+                if (!d.text) {
+                    throw new Error('接口回了 200 但没解析出正文：' + String(t).slice(0, 130));
+                }
+                return { text: d.text, via: 'api' };
             });
         });
+    }
+
+    /* generateRaw 其实不是挂在 ctx/window 上的，它是 /script.js 的模块导出。
+       三条路依次试：ctx → window → 动态 import('/script.js')。
+       只试前两条会一直找不到，然后就白白掉到自拼接口那条更脆的路上。 */
+    var rawCache = null;
+    function rawFn() {
+        if (rawCache) return Promise.resolve(rawCache);
+        var c = ctx();
+        if (c && typeof c.generateRaw === 'function') { rawCache = c.generateRaw.bind(c); return Promise.resolve(rawCache); }
+        if (typeof window.generateRaw === 'function') { rawCache = window.generateRaw; return Promise.resolve(rawCache); }
+        var p;
+        try { p = import('/script.js'); } catch (e) { return Promise.resolve(null); }
+        return p.then(function (m) {
+            if (m && typeof m.generateRaw === 'function') { rawCache = m.generateRaw; return rawCache; }
+            return null;
+        }).catch(function () { return null; });
     }
 
     /* 生成：优先 generateRaw（不带上下文），没有才自拼；两者都不行就报错。
        绝不回退到 generateQuietPrompt——那会带上整套预设，一次烧 6 万 token。 */
     function genRaw(prompt, sys, maxTok) {
-        var c = ctx();
-        var fn = (c && c.generateRaw) || window.generateRaw;
-        if (typeof fn === 'function') {
+        return rawFn().then(function (fn) {
+            if (typeof fn !== 'function') return withTimeout(apiDirect(prompt, sys, maxTok), 45000, '直连接口');
             return withTimeout(new Promise(function (res, rej) {
                 var out;
                 try {
-                    out = fn.call(c, { prompt: prompt, systemPrompt: sys || '', responseLength: maxTok || 400 });
+                    out = fn({ prompt: prompt, systemPrompt: sys || '', responseLength: maxTok || 400 });
                 } catch (e) { return rej(e); }
                 if (out && typeof out.then === 'function') out.then(res, rej);
                 else res(out);
@@ -16660,9 +16709,13 @@
                 return new Promise(function (res) {
                     setTimeout(function () { res({ text: String(v == null ? '' : v), via: 'raw' }); }, 350);
                 });
+            }, function (err) {
+                /* generateRaw 找得到但调用失败，说清楚是谁失败的，别让用户猜 */
+                var e = new Error('generateRaw 调用失败：' + (err && err.message ? err.message : err));
+                e.detail = 'prompt 长度 ' + String(prompt || '').length + ' 字，system ' + String(sys || '').length + ' 字';
+                throw e;
             });
-        }
-        return withTimeout(apiDirect(prompt, sys, maxTok), 45000, '生成');
+        });
     }
 
     /* ── 题目：一次请求问完所有事 ─────────────────────────────────
@@ -16758,8 +16811,9 @@
         }).catch(function (err) {
             cur.ms = Date.now() - t0;
             cur.st = 'fail';
-            cur.msg = '没跑成：' + esc(err && err.message ? err.message : err) +
-                ' · 这条通道不通就不会发出去，不烧额度';
+            var m0 = '没跑成：' + esc(err && err.message ? err.message : err);
+            if (err && err.detail) m0 += '<br><span style="opacity:.72">' + esc(err.detail) + '</span>';
+            cur.msg = m0 + ' · 请求没发出去就不烧额度';
         }).then(function () {
             done();
         });
@@ -17296,5 +17350,5 @@
     }
     setTimeout(bind, 900);
 
-    console.log('[mf-verify] 验模模块就绪 v3.18.0');
+    console.log('[mf-verify] 验模模块就绪 v3.18.1');
 })();

@@ -3,6 +3,17 @@
   "name": "米白护眼 · 整套皮肤",
   "versions": [
     {
+      "version": "3.18.1",
+      "date": "2026-12-01",
+      "changes": [
+        "修「独立通道请求没跑成」：generateRaw 压根不挂在 getContext() 或 window 上，它是 /script.js 的模块导出。原来只试了前两处，一直找不到就白白掉到自拼接口那条更脆的路上",
+        "补第三条路：动态 import('/script.js') 拿真正的 generateRaw，拿到一次就缓存，不再重复解析",
+        "响应解析统一成一套：标准 JSON、SSE、逐行 NDJSON、以及 TauriTavern 那种 {seq,event,data:{...}} 套一层的流式格式都能读出来（这个接口是流式的，写 stream:false 也可能回来一串 data: 行）",
+        "失败时不再只丢一句「没跑成」，会带上 HTTP 状态码、响应体前 160 字、以及当时用的 source / model / 端点，够定位是哪一环断的",
+        "区分三种失败：找不到 generateRaw、generateRaw 调用报错、接口回 200 但解析不出正文 —— 三种的处理办法不一样，混成一句话就查不动"
+      ]
+    },
+    {
       "version": "3.18.0",
       "date": "2026-12-01",
       "changes": [
