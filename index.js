@@ -123,12 +123,196 @@
         行摘要从**第一处命中**开始截，不再永远从正文开头截。
    ═════════════════════════════════════════════════════════════════════════ */
 
+/* ═════════════════════════════════════════════════════════════════════════
+   热重载支持（v3.19.0）
+   ─────────────────────────────────────────────────────────────────────────
+   以前改完代码必须重启整个酒馆客户端才生效，原因是两件事叠在一起：
+     ① 下面第一个 IIFE 有 `if (window.__mfTavernSkin) return;` 防重复执行，
+        旧实例没清掉，新脚本一进来就自己退出了；
+     ② 模块被浏览器缓存，就算重载还是拿到旧代码。
+
+   现在两条路都能热加载，都不用重启：
+     · 扩展管理器点「更新」→ 它更新完会找 window.__<文件夹名>HotCleanup()，
+       我们这里正好叫 __mf_tavern_skinHotCleanup，清干净后它自己重新注入。
+     · 面板「关于」页的「重载皮肤」按钮 → 自己清、自己带 ?mf_r=时间戳 重挂。
+
+   清理必须干净：不干净的后果是 fetch 被包好几层、定时器越跑越多、
+   旧面板浮在新面板上面。所以这段放在文件最前面，先于所有模块执行。
+
+   ★ 本文件是 ES module：顶层的 var / function 所有 IIFE 都看得见，
+     又不会污染 window —— 正好用来遮蔽 setInterval 做定时器追踪。
+   ═════════════════════════════════════════════════════════════════════════ */
+
+var MF_HOT_TIMERS = (window.__mfHotTimers = window.__mfHotTimers || []);
+var MF_HOT_INTERVAL = window.setInterval.bind(window);
+
+/* 遮蔽 setInterval：模块内所有裸 setInterval 都记一笔，重载时一把清掉。
+   返回的仍是原生 id，clearInterval 照旧可用，所以不用改调用点。 */
+function setInterval(fn, ms) {
+    var id = MF_HOT_INTERVAL(fn, ms);
+    MF_HOT_TIMERS.push(id);
+    if (MF_HOT_TIMERS.length > 240) MF_HOT_TIMERS.splice(0, MF_HOT_TIMERS.length - 120);
+    return id;
+}
+
+/* 极简提示条：面板模块在 IIFE 里，重载时也用不上它，干脆自带一个 */
+function mfHotTip(txt) {
+    try {
+        var d = document.createElement('div');
+        d.id = 'mf-hot-tip';
+        d.textContent = txt;
+        d.style.cssText = 'position:fixed;left:50%;top:14px;transform:translateX(-50%);' +
+            'z-index:2147483600;background:linear-gradient(180deg,#fffdf8,#f7efdf);color:#7d1d1d;' +
+            'border:1px solid rgba(156,38,38,.3);border-radius:10px;padding:7px 14px;font-size:12px;' +
+            'box-shadow:0 10px 26px -12px rgba(80,40,20,.5);opacity:1;transition:opacity .35s;' +
+            'font-family:inherit;pointer-events:none;';
+        document.body.appendChild(d);
+        setTimeout(function () { d.style.opacity = '0'; }, 2400);
+        setTimeout(function () { if (d.parentNode) d.parentNode.removeChild(d); }, 2900);
+    } catch (e) { }
+}
+
+/* 把旧实例留在页面上的东西全部收掉 */
+function mfHotCleanup() {
+    /* ① 定时器 —— 不清的话重载三次就有三份轮询同时在跑 */
+    try {
+        for (var i = 0; i < MF_HOT_TIMERS.length; i++) {
+            try { window.clearInterval(MF_HOT_TIMERS[i]); } catch (e) { }
+        }
+        MF_HOT_TIMERS.length = 0;
+    } catch (e) { }
+
+    /* ② fetch 钩子还原 —— 不还原每重载一次就多包一层，最后卡死 */
+    try {
+        if (window.__mfOrigFetch) { window.fetch = window.__mfOrigFetch; window.__mfOrigFetch = null; }
+        window.__mfVerFetchHooked = false;
+    } catch (e) { }
+
+    /* ③ 球的家藏起来的球要放回来（它是 opacity:0 藏的，节点还在页面上） */
+    try {
+        var orbs = document.querySelectorAll('.mf-orb-stored');
+        for (var k = 0; k < orbs.length; k++) orbs[k].classList.remove('mf-orb-stored');
+    } catch (e) { }
+
+    /* ④ 面板 / 提示条 / 把手这些自己挂到页面上的节点 */
+    try {
+        ['mf-tb-mgmt', 'mf-tb-toast', 'mf-qr-handle', 'mf-qr-panel', 'mf-ver-toast', 'mf-hot-tip']
+            .forEach(function (id) {
+                var n = document.getElementById(id);
+                if (n && n.parentNode) n.parentNode.removeChild(n);
+            });
+        /* 兜底：body 直挂、id 以 mf- 开头的，都是我们自己造的。
+           ★ 只认 id 前缀，不认 class。理由：球的家会给别人家的球加 .mf-orb-stored
+             当标记（节点是别人的），按 class 匹配会把人家的球整个删掉。 */
+        var kids = Array.prototype.slice.call(document.body.children);
+        kids.forEach(function (n) {
+            if (/^mf[-_]/i.test(String(n.id || ''))) {
+                if (n.parentNode) n.parentNode.removeChild(n);
+            }
+        });
+        /* 顶栏那个折叠按钮挂在顶栏容器里，不是 body 直挂，单独收 */
+        Array.prototype.forEach.call(
+            document.querySelectorAll('.mf-tb-tg, .mf-tb-tg-box, .mf-ver-toast'),
+            function (n) { if (n.parentNode) n.parentNode.removeChild(n); }
+        );
+    } catch (e) { }
+
+    /* ⑤ body / html 上的状态标记 */
+    try {
+        document.body.classList.remove('mf-qr-js', 'mf-qr-open', 'mf-lp-on');
+        document.documentElement.classList.remove('mf-theme-ready');
+    } catch (e) { }
+
+    /* ⑥ 跨闭包通道：清掉，重载后由新实例重新赋值。
+          ★ 前三个是各 IIFE 的「防重复执行」守卫，不清掉新脚本一进来就自己 return，
+            等于没重载 —— 这是以前「必须重启酒馆」的真正原因。
+             __mfTavernSkin     第一个 IIFE（皮肤主体）
+             __naiArtWorkbench  生图工作台
+             __mfVerReady       验模模块 */
+    try {
+        ['__mfTavernSkin', '__naiArtWorkbench', '__mfVerReady',
+            '__mfVerRender', '__mfVerHandle', '__mfVerIngest',
+            '__mfActRender', '__mfActiveRefresh', '__mfActiveClear', '__mfOrbDock',
+            '__mfBootExtra', '__mfInjectDlg', '__mfReinstallSkeleton',
+            '__mfReplText', '__mfReplInstall', '__mfReplState',
+            '__mfChatPhoto', '__mfPhotoAPI', '__mfScrollNote', '__mfScrollPerf',
+            '__mfWbDiag', '__mfWbPerf'].forEach(function (key) {
+                try { delete window[key]; } catch (e) { window[key] = null; }
+            });
+    } catch (e) { }
+}
+
+/* 清完自己重挂。new URL 加时间戳是绕开模块缓存的关键：
+   同一个 URL 的 import 会命中缓存，加参数才是一次全新的执行。 */
+function mfReloadScripts() {
+    var scripts = Array.prototype.slice.call(
+        document.querySelectorAll('script[src*="mf-tavern-skin/index.js"]')
+    );
+    var src = (scripts[0] && scripts[0].src) ||
+        (location.origin + '/scripts/extensions/third-party/mf-tavern-skin/index.js');
+
+    mfHotCleanup();
+    scripts.forEach(function (s) { if (s.parentNode) s.parentNode.removeChild(s); });
+
+    var node = document.createElement('script');
+    node.type = 'module';
+    node.async = true;
+    try {
+        var u = new URL(src, document.baseURI || location.href);
+        u.searchParams.set('mf_r', String(Date.now()));
+        node.src = u.href;
+        /* 样式同样换 URL，改过 skin.css 才有反应 */
+        Array.prototype.forEach.call(
+            document.querySelectorAll('link[href*="mf-tavern-skin/skin.css"]'),
+            function (l) {
+                try {
+                    var lu = new URL(l.href, document.baseURI || location.href);
+                    lu.searchParams.set('mf_r', String(Date.now()));
+                    l.href = lu.href;
+                } catch (e) { }
+            }
+        );
+    } catch (e) {
+        node.src = src + (src.indexOf('?') < 0 ? '?' : '&') + 'mf_r=' + Date.now();
+    }
+    /* 重挂失败就退回整页刷新，总比停在半死状态好 */
+    node.onerror = function () { try { location.reload(); } catch (e) { } };
+
+    try { sessionStorage.setItem('mf_hot_reloaded', String(Date.now())); } catch (e) { }
+    document.body.appendChild(node);
+
+    /* 兜底：8 秒后新实例还没站起来（脚本 404、语法错、客户端拦了），
+       说明这次热重载没成。别让用户对着一张没皮肤的空页面发呆。 */
+    var alive = window.__mfTavernSkin;
+    setTimeout(function () {
+        if (window.__mfTavernSkin && window.__mfTavernSkin !== alive) return;   // 新实例已接管
+        try { mfHotTip('重载没成功，请重启一次酒馆'); } catch (e) { }
+    }, 8000);
+}
+
+/* 扩展管理器热更新 / 启用禁用时按这个约定名找清理函数：
+   __<文件夹名把非字母数字换成下划线>HotCleanup  →  mf-tavern-skin 就是下面的名字 */
+try { window.__mf_tavern_skinHotCleanup = mfHotCleanup; } catch (e) { }
+/* 面板在 IIFE 里，走 window 调最稳；这两个名字不在 ⑥ 的清理名单里，不会被自己删掉 */
+try { window.__mfHotCleanup = mfHotCleanup; window.__mfHotReload = mfReloadScripts; } catch (e) { }
+
+/* 热重载完成后的自报：上一轮通过 sessionStorage 留了个标记，这里接住弹一条 */
+try {
+    if (sessionStorage.getItem('mf_hot_reloaded')) {
+        sessionStorage.removeItem('mf_hot_reloaded');
+        setTimeout(function () {
+            try { mfHotTip('米白皮肤已热重载 ' + (window.__mfTavernSkin && window.__mfTavernSkin.version ? window.__mfTavernSkin.version : '')); }
+            catch (e) { }
+        }, 1500);
+    }
+} catch (e) { }
+
 (function () {
     'use strict';
 
     if (window.__mfTavernSkin) return;              // 防重复执行
 
-    var VERSION = '3.18.1';
+    var VERSION = '3.19.0';
     var APP = window.__mfTavernSkin = { version: VERSION, modules: {} };
     var LOG = '[米白护眼]';
 
@@ -3439,6 +3623,11 @@
                 '<div class="mf-upd" id="mf-upd">' +
                 '<button type="button" class="mf-upd-toggle" data-a="update">检查更新 ↻</button>' +
                 '</div>' +
+                '<div class="mf-mg-sec"><span class="mf-mg-sec-t">热重载</span></div>' +
+                '<div class="mf-about-btns mf-hot-btns">' +
+                '<button type="button" data-a="hotreload">重载皮肤（不用重启酒馆）</button>' +
+                '</div>' +
+                '<div class="mf-mg-hint mf-hot-hint">改完代码或更新完点一下，面板当场换新。样式也一起重载。</div>' +
                 '<div class="mf-mg-sec"><span class="mf-mg-sec-t">恢复</span></div>' +
                 '<div class="mf-about-btns">' +
                 '<button type="button" data-a="reset">全部设置恢复默认</button>' +
@@ -3591,6 +3780,17 @@
                     /* v3.8.0：两道确认。第一步只打开信息弹窗（读线上版本 + 仓库
                        CHANGELOG.json）；在弹窗里点「更新」才调 runUpdate() 真正更新。 */
                     openUpdateModal();
+                } else if (a === 'hotreload') {
+                    /* v3.19.0 手动热重载：面板会被自己拆掉，所以先把话说清楚 */
+                    if (typeof window.__mfHotReload !== 'function') {
+                        notice('这个版本没带热重载，请重启酒馆一次', { ms: 4000 });
+                        return;
+                    }
+                    notice('正在重载皮肤…', { ms: 1500 });
+                    setTimeout(function () {
+                        try { window.__mfHotReload(); }
+                        catch (err) { notice('重载失败：' + String(err && err.message || err), { ms: 5000, wide: true }); }
+                    }, 600);
                 } else if (a === 'reset') {
                     hidden = {};
                     wr(KEY_HID, '[]');
@@ -3936,7 +4136,7 @@
            结果是「检查更新」永远认为线上有新版本，每次打开都弹一次，
            点更新又什么都没变（本来就是最新），下次再弹。
            现在跟着 manifest 的真实版本走（由文件开头的 VERSION 广播过来）。 */
-        var MF_VERSION = (window.__mfTavernSkin && window.__mfTavernSkin.version) || '3.18.1';
+        var MF_VERSION = (window.__mfTavernSkin && window.__mfTavernSkin.version) || '3.19.0';
         var MF_CHANGELOG_URL = 'https://raw.githubusercontent.com/zhaoyichan/mf-tavern-skin/main/CHANGELOG.json';
         var MF_REPO_MANIFEST = 'https://raw.githubusercontent.com/zhaoyichan/mf-tavern-skin/main/manifest.json';
         var MF_FALLBACK_LOG = [
@@ -4192,9 +4392,19 @@
         // 更新完成汇总（主题/生图可能分两次更新）
         function finishUpdate(okCount, total, label, noticeFn) {
             if (okCount === total) {
-                noticeFn('已更新 ' + label + ' 到最新版，即将刷新生效…', { ms: 3000, wide: true });
-                if (typeof triggerSlash === 'function') setTimeout(function () { triggerSlash('/reload-page'); }, 2500);
-                else setTimeout(function () { location.reload(); }, 2500);
+                /* v3.19.0：以前是整页刷新，但 ES module 会被浏览器缓存，
+                   刷完还是旧代码，所以用户只能重启酒馆。现在改成热重载——
+                   带时间戳重挂脚本，绕过缓存，面板当场换新。 */
+                var canHot = typeof window.__mfHotReload === 'function';
+                noticeFn('已更新 ' + label + ' 到最新版' +
+                    (canHot ? '，正在热重载…' : '，即将刷新生效…'), { ms: 2400, wide: true });
+                setTimeout(function () {
+                    if (typeof window.__mfHotReload === 'function') {
+                        try { window.__mfHotReload(); return; } catch (e) { }
+                    }
+                    if (typeof triggerSlash === 'function') triggerSlash('/reload-page');
+                    else location.reload();
+                }, 1200);
             } else {
                 noticeFn('部分更新失败（' + okCount + '/' + total + '），请稍后重试或手动重装', { ms: 5000, wide: true });
             }
@@ -16473,6 +16683,7 @@
         if (typeof window.fetch !== 'function') return;
         window.__mfVerFetchHooked = true;
         var orig = window.fetch;
+        window.__mfOrigFetch = orig;   /* 热重载要拿它还原，不然每重载一次多包一层 */
         window.fetch = function (input, init) {
             var p = orig.apply(this, arguments);
             try {

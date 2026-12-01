@@ -7790,3 +7790,19 @@ body.mf-orb-docked #naw-fab { display:none !important; }
 /* v3.18 底部多了「复制检测脚本」，三个按钮窄屏会挤，允许折行 */
 #mf-tb-mgmt .mf-mg-foot{flex-wrap:wrap;row-gap:6px}
 #mf-tb-mgmt .mf-mg-sec + .mf-ver-swrow{margin-top:1px}
+
+/* ══ 热重载（v3.19.0）══
+   关于页那个「重载皮肤」按钮：主色描边，跟「恢复」区的灰按钮区分开，
+   因为它是个正常操作，不是危险动作。 */
+#mf-tb-mgmt .mf-hot-btns { margin-bottom:7px; }
+#mf-tb-mgmt .mf-hot-btns button {
+  border:1px solid rgba(156,38,38,.34) !important;
+  background:rgba(156,38,38,.06) !important;
+  color:var(--d-red-dk) !important;
+  font-weight:700;
+}
+#mf-tb-mgmt .mf-hot-btns button:hover {
+  background:rgba(156,38,38,.13) !important;
+  color:var(--d-red) !important;
+}
+#mf-tb-mgmt .mf-hot-hint { margin:0 0 14px;font-size:9.5px;color:var(--d-ink3); }
