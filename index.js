@@ -3079,6 +3079,17 @@
             if (el.id && ORB_KNOWN[el.id]) return ORB_KNOWN[el.id];
             var t = (el.getAttribute('title') || '').trim();
             if (t) return t.slice(0, 16);
+            /* v3.16.0 三横线圆球：给个能认的名字 */
+            try {
+                var tx = (el.textContent || '').trim();
+                if (tx.indexOf('☰') >= 0 || tx.indexOf('≡') >= 0) return '菜单球';
+                var kids = el.querySelectorAll('i,span,div,li'), bars = 0;
+                for (var j = 0; j < kids.length; j++) {
+                    var kr = kids[j].getBoundingClientRect();
+                    if (kr.width > 6 && kr.width > kr.height * 1.5 && kr.height <= 5) bars++;
+                }
+                if (bars >= 3) return '预设球';
+            } catch (e) { }
             return fp.replace(/^#/, '').slice(0, 16);
         }
         function looksLikeOrb(el) {
@@ -3097,6 +3108,37 @@
                 return false;
             } catch (e) { return false; }
         }
+        /* v3.16.0 预设球：JS-Slash-Runner 脚本动态注入的圆形菜单球，
+           里面是 ☰ 或三条横线，没有固定 id。放宽尺寸/定位，用「圆形 + 内含
+           横线菜单」这个强特征认它，避免误伤普通圆形按钮。 */
+        function looksLikeMenuOrb(el) {
+            try {
+                var cs = getComputedStyle(el);
+                if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+                var r = el.getBoundingClientRect();
+                if (r.width < 20 || r.width > 80 || r.height < 20 || r.height > 80) return false;
+                if (Math.abs(r.width - r.height) > 10) return false;
+                var br = parseFloat(cs.borderTopLeftRadius) || 0;
+                if (br < r.width * 0.3 && cs.borderTopLeftRadius !== '50%') return false;
+                /* 自己或祖先是 fixed/absolute（脚本常把球套在定位容器里） */
+                var pos = null, p = el;
+                for (var i = 0; i < 4 && p; i++, p = p.parentElement) {
+                    var ps = getComputedStyle(p).position;
+                    if (ps === 'fixed' || ps === 'absolute') { pos = p; break; }
+                }
+                if (!pos) return false;
+                /* 强特征：文本 ☰，或 ≥3 条水平细条（宽 > 高 × 1.5） */
+                var txt = (el.textContent || '').trim();
+                if (txt.indexOf('☰') >= 0 || txt.indexOf('≡') >= 0) return true;
+                var kids = el.querySelectorAll('i,span,div,li');
+                var bars = 0;
+                for (var j = 0; j < kids.length; j++) {
+                    var kr = kids[j].getBoundingClientRect();
+                    if (kr.width > 6 && kr.width > kr.height * 1.5 && kr.height <= 5) bars++;
+                }
+                return bars >= 3;
+            } catch (e) { return false; }
+        }
         function scanOrbs() {
             var out = [], seen = {};
             /* ① 已知 id 白名单：不管形状，先认 */
@@ -3112,7 +3154,7 @@
             var all = document.body.querySelectorAll('div,button,a,span');
             [].forEach.call(all, function (el) {
                 if (seen[orbFingerprint(el)]) return;
-                if (!looksLikeOrb(el)) return;
+                if (!looksLikeOrb(el) && !looksLikeMenuOrb(el)) return;
                 /* 排除面板/弹窗自己、顶栏胶囊、已知球的容器 */
                 if (el.closest('#mf-tb-mgmt,#top-settings-holder,#extensionsMenu,#options,#toast-container')) return;
                 var fp = orbFingerprint(el);
@@ -3221,6 +3263,9 @@
         }
         setTimeout(orbHomeBoot, 600);
         setTimeout(orbHomeBoot, 2500);
+        /* v3.16.0：脚本动态注入的菜单球可能更晚才出现 */
+        setTimeout(orbHomeBoot, 5000);
+        setTimeout(orbHomeBoot, 9000);
 
         /* ── 管理面板 ───────────────────────────────────────────────── */
         function ensurePanel() {
@@ -3475,7 +3520,19 @@
                 if (a === 'act-mode') {
                     var bx = document.getElementById('mf-act-box');
                     var m = b.getAttribute('data-m') || 'day';
-                    if (bx && typeof window.__mfActRender === 'function') window.__mfActRender(bx, m);
+                    if (bx && typeof window.__mfActRender === 'function') {
+                        /* 切回今日 tab 清掉点选的日期，回到今天 */
+                        if (m === 'day') bx.removeAttribute('data-day');
+                        window.__mfActRender(bx, m);
+                    }
+                    return;
+                }
+                if (a === 'act-day') {
+                    /* v3.16.0：点 7 天柱切到那天的排行 */
+                    var bx2 = document.getElementById('mf-act-box');
+                    var dk2 = b.getAttribute('data-d') || '';
+                    if (bx2 && typeof window.__mfActRender === 'function')
+                        window.__mfActRender(bx2, 'day', dk2);
                     return;
                 }
                 if (a === 'act-clear') {
@@ -14776,7 +14833,10 @@
     var FLUSH_GAP = 60000;
     var MAX_CHARS = 300;
 
-    var st = { days: {}, total: 0, chars: {}, lastFlush: 0, dirty: 0 };
+    var st = { days: {}, total: 0, chars: {}, lastFlush: 0, dirty: 0,
+               /* v3.16.0 发送次数：只算聊天真发送。reqDays 按天、reqTotal 累计，
+                  chars[].rq = 今日次数、rqd = 按角色按天桶、rs = 累计次数 */
+               reqDays: {}, reqTotal: 0 };
 
     function dayKey(d) {
         var m = d.getMonth() + 1, dd = d.getDate();
@@ -14791,6 +14851,8 @@
                     st.days = o.days || {};
                     st.total = +o.total || 0;
                     st.chars = (o.chars && typeof o.chars === 'object') ? o.chars : {};
+                    st.reqDays = (o.reqDays && typeof o.reqDays === 'object') ? o.reqDays : {};
+                    st.reqTotal = +o.reqTotal || 0;
                     return;
                 }
             }
@@ -14818,7 +14880,8 @@
         prune();
         try {
             localStorage.setItem(KEY, JSON.stringify({
-                days: st.days, total: Math.round(st.total), chars: st.chars, at: t
+                days: st.days, total: Math.round(st.total), chars: st.chars,
+                reqDays: st.reqDays, reqTotal: st.reqTotal, at: t
             }));
         } catch (e) { }
     }
@@ -14898,6 +14961,55 @@
     }
     load();
     last = Date.now();
+
+    /* v3.16.0 发送次数：只算「聊天真发送」，不算重生成/继续生成。
+       落点 = 捕获阶段拦发送动作（按钮 click / 表单 submit），在酒馆自己的
+       处理之前 +1。同一条消息只会命中一个出口，用 lastBump 做 400ms 去重，
+       防止既点按钮又触发表单被记两次。 */
+    var lastBump = 0;
+    function bumpReq() {
+        var now = Date.now();
+        if (now - lastBump < 400) return;
+        lastBump = now;
+        var k = dayKey(new Date());
+        st.reqDays[k] = (st.reqDays[k] || 0) + 1;
+        st.reqTotal++;
+        var ch = charNow();
+        if (ch && ch.key) {
+            var b = st.chars[ch.key];
+            if (!b) b = st.chars[ch.key] = { n: ch.name, s: 0, d: 0, dd: k, at: 0 };
+            b.n = ch.name;
+            if (b.dd !== k) { b.dd = k; b.d = 0; b.rq = 0; }
+            b.rs = (b.rs || 0) + 1;
+            b.rq = (b.rq || 0) + 1;
+            if (!b.rqd) b.rqd = {};
+            b.rqd[k] = (b.rqd[k] || 0) + 1;
+            var rk = Object.keys(b.rqd);
+            if (rk.length > 8) { rk.sort(); for (var ri = 0; ri < rk.length - 8; ri++) delete b.rqd[rk[ri]]; }
+            b.at = now;
+        }
+        st.dirty = 1;
+        flush(false);
+        try { if (typeof window.__mfActiveRefresh === 'function') window.__mfActiveRefresh(); } catch (e) { }
+    }
+    function bindSend() {
+        var ok = false;
+        try {
+            var form = document.getElementById('send_form') || document.querySelector('#chat form, form');
+            if (form) { form.addEventListener('submit', bumpReq, true); ok = true; }
+        } catch (e) { }
+        try {
+            var btn = document.getElementById('send_button') || document.getElementById('send') ||
+                document.querySelector('[data-a="option_send"], #option_send, .send-button');
+            if (btn) { btn.addEventListener('click', bumpReq, true); ok = true; }
+        } catch (e) { }
+        return ok;
+    }
+    if (!bindSend()) {
+        var tries = 0;
+        var t = setInterval(function () { if (bindSend() || ++tries > 20) clearInterval(t); }, 500);
+    }
+
     setInterval(tick, TICK);
     window.addEventListener('pagehide', function () { flush(true); });
     document.addEventListener('visibilitychange', function () {
@@ -14934,6 +15046,9 @@
         return m + ' 分';
     }
     function today() { return (st.days[dayKey(new Date())] || 0); }
+    /* v3.16.0 请求次数：某天的发送次数 */
+    function reqOn(dk) { return (st.reqDays[dk] || 0); }
+    function reqToday() { return reqOn(dayKey(new Date())); }
 
     /* 最近 N 天的日期 key（含今天） */
     function recentDays(n) {
@@ -14944,53 +15059,62 @@
         }
         return out;
     }
-    /* 按角色列出（mode: 'day' 今日 / 'week' 7 天 / 'all' 累计），只算 >0 的 */
-    function charRows(mode) {
-        var k0 = dayKey(new Date()), out = [];
+    /* 按角色列出（mode: 'day' 今日 / 'week' 7 天 / 'all' 累计）。
+       v3.16.0：day 模式可用 dayKey 指定某一天（点日期柱）；每行同时带
+       sec（时长）和 req（次数）—— 主人要「次数和时长两个都展示」。 */
+    function charRows(mode, dayKeyArg) {
+        var k0 = dayKeyArg || dayKey(new Date()), out = [];
         var week = mode === 'week' ? recentDays(7) : null;
         for (var k in st.chars) {
             var b = st.chars[k];
             if (!b) continue;
-            var sec;
-            if (mode === 'day') sec = (b.dd === k0 ? (b.d || 0) : 0);
-            else if (mode === 'week') {
-                sec = 0;
+            var sec = 0, req = 0;
+            if (mode === 'day') {
+                if (k0 === dayKey(new Date())) { sec = (b.dd === k0 ? (b.d || 0) : 0); req = (b.dd === k0 ? (b.rq || 0) : 0); }
+                else { sec = (b.wd && b.wd[k0]) || 0; req = (b.rqd && b.rqd[k0]) || 0; }
+            } else if (mode === 'week') {
                 if (b.wd) week.forEach(function (dk) { sec += (b.wd[dk] || 0); });
-            } else sec = (b.s || 0);
-            if (sec <= 0) continue;
-            out.push({ key: k, name: b.n || k, sec: sec, at: b.at || 0 });
+                if (b.rqd) week.forEach(function (dk) { req += (b.rqd[dk] || 0); });
+            } else { sec = (b.s || 0); req = (b.rs || 0); }
+            if (sec <= 0 && req <= 0) continue;
+            out.push({ key: k, name: b.n || k, sec: sec, req: req, at: b.at || 0 });
         }
-        out.sort(function (a, b) { return b.sec - a.sec; });
+        /* 按次数降序（主人要「最长/最多在上面」） */
+        out.sort(function (a, b) { return (b.req - a.req) || (b.sec - a.sec); });
         return out;
     }
-    /* 某档的总秒数（图表要用） */
-    function modeTotal(mode) {
-        if (mode === 'day') return Math.round(today());
-        if (mode === 'week') {
-            var wk = recentDays(7), s = 0;
-            wk.forEach(function (d) { s += (st.days[d] || 0); });
-            return Math.round(s);
+    /* 某档的总数（图表要用）：{sec, req} */
+    function modeTotal(mode, dayKeyArg) {
+        if (mode === 'day') {
+            var dk = dayKeyArg || dayKey(new Date());
+            return { sec: Math.round(st.days[dk] || 0), req: reqOn(dk) };
         }
-        return Math.round(st.total);
+        if (mode === 'week') {
+            var wk = recentDays(7), s = 0, r = 0;
+            wk.forEach(function (d) { s += (st.days[d] || 0); r += reqOn(d); });
+            return { sec: Math.round(s), req: r };
+        }
+        return { sec: Math.round(st.total), req: st.reqTotal };
     }
 
     window.__mfActiveRefresh = function () {
         var el = document.getElementById('mf-act-v');
         if (!el) return;
         var c = charNow();
-        var cn = c ? (st.chars[c.key] ? (st.chars[c.key].dd === dayKey(new Date()) ? st.chars[c.key].d : 0) : 0) : 0;
-        el.textContent = '今日 ' + fmt(today()) + ' · 累计 ' + fmt(st.total) +
-            (c ? ' · 本角色 ' + fmtShort(cn) : '');
+        var cn = c ? (st.chars[c.key] ? (st.chars[c.key].dd === dayKey(new Date()) ? (st.chars[c.key].rq || 0) : 0) : 0) : 0;
+        /* v3.16.0：横条改成发送次数（只算聊天真发送）；时长在下面图表里照样看 */
+        el.textContent = '今日 ' + reqToday() + ' 次 · 累计 ' + st.reqTotal + ' 次' +
+            (c ? ' · 本角色 ' + cn + ' 次' : '');
     };
     window.__mfActiveClear = function () {
-        st.days = {}; st.total = 0; st.chars = {}; st.dirty = 1;
+        st.days = {}; st.total = 0; st.chars = {}; st.reqDays = {}; st.reqTotal = 0; st.dirty = 1;
         flush(true);
         window.__mfActiveRefresh();
         try {
             var box = document.getElementById('mf-act-box');
             if (box && !box.hidden) window.__mfActRender(box, box.getAttribute('data-mode') || 'day');
         } catch (e) { }
-        try { if (window.toastr) toastr.info('活跃时长已清零（含各角色）'); } catch (e) { }
+        try { if (window.toastr) toastr.info('发送次数与活跃时长已清零'); } catch (e) { }
     };
 
     /* v3.13.0 图表版：环形榜首占比 + 近 7 天柱状 + 角色降序 + 未聊折叠。
@@ -15004,59 +15128,72 @@
         var h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
         return h ? (h + '<em>小时</em>' + (m ? m + '<em>分</em>' : '')) : (m + '<em>分</em>');
     }
-    window.__mfActRender = function (box, mode) {
+    window.__mfActRender = function (box, mode, dayKeyArg) {
         if (!box) return;
         mode = mode || box.getAttribute('data-mode') || 'day';
         box.setAttribute('data-mode', mode);
-        var rows = charRows(mode);
-        var total = modeTotal(mode), top = rows.length ? rows[0].sec : 0;
-        var pct = total ? Math.round(top / total * 100) : 0;
+        /* v3.16.0：点日期柱时把那天存下来；没传就沿用存档里的，
+           day 模式默认今天。切回今日 tab 会清掉。 */
+        var savedDay = box.getAttribute('data-day') || '';
+        var dk = (mode === 'day') ? (dayKeyArg || savedDay || dayKey(new Date())) : '';
+        if (mode === 'day') box.setAttribute('data-day', dk);
+        var rows = charRows(mode, dk);
+        var total = modeTotal(mode, dk);
+        var totalReq = total.req, totalSec = total.sec;
+        var topReq = rows.length ? rows[0].req : 0;
+        var pct = totalReq ? Math.round(topReq / totalReq * 100) : 0;
 
-        /* 近 7 天柱（全局 st.days，含今天） */
-        var wk = recentDays(7), vals = wk.map(function (d) { return Math.round(st.days[d] || 0); });
+        /* 近 7 天柱（请求次数；每根都可点，切到那天的排行） */
+        var wk = recentDays(7), vals = wk.map(function (d) { return reqOn(d); });
         var mx = Math.max.apply(null, vals) || 1;
         var DOW = ['日', '一', '二', '三', '四', '五', '六'];
+        var todayDK = dayKey(new Date());
         var bars = vals.map(function (v, i) {
             var dObj = new Date(wk[i] + 'T12:00:00');
-            var lab = (i === 6) ? '今' : DOW[dObj.getDay()];
+            var lab = (wk[i] === todayDK) ? '今' : DOW[dObj.getDay()];
             var h = Math.max(2, Math.round(v / mx * 100));
-            return '<div class="mf-ch-day' + (i === 6 ? ' today' : '') + (v <= 0 ? ' zero' : '') +
-                '" title="' + wk[i] + ' · ' + fmtShort(v) + '">' +
-                '<span class="mf-ch-track"><i style="height:' + (i === 6 ? h : Math.round(h * .86)) + '%"></i></span>' +
-                '<span class="mf-ch-lab">' + lab + '</span></div>';
+            var sel = (mode === 'day' && wk[i] === dk);
+            return '<button type="button" class="mf-ch-day' + (wk[i] === todayDK ? ' today' : '') +
+                (sel ? ' sel' : '') + (v <= 0 ? ' zero' : '') + '" data-a="act-day" data-d="' + wk[i] +
+                '" title="' + wk[i] + ' · ' + v + ' 次">' +
+                '<span class="mf-ch-track"><i style="height:' + (wk[i] === todayDK ? h : Math.round(h * .86)) + '%"></i></span>' +
+                '<span class="mf-ch-lab">' + lab + '</span></button>';
         }).join('');
 
+        var capLabel = mode === 'day'
+            ? (dk === todayDK ? '今天' : dk.slice(5).replace('-', '/'))
+            : mode === 'week' ? '最近 7 天' : '累计';
         var html = '<div class="mf-act-hero">' +
             '<div class="mf-donut"><svg viewBox="0 0 64 64">' +
             '<circle class="mf-dg-bg" cx="32" cy="32" r="26"></circle>' +
             '<circle class="mf-dg-fg" cx="32" cy="32" r="26" style="stroke-dasharray:' + RING_C +
             ';stroke-dashoffset:' + (RING_C * (1 - pct / 100)) + '"></circle></svg>' +
             '<span class="mf-donut-t"><b>' + pct + '%</b><small>榜首</small></span></div>' +
-            '<div class="mf-act-info"><div class="mf-act-big">' + fmtHMS(total) + '</div>' +
-            '<div class="mf-act-cap">' + (mode === 'day' ? '今天' : mode === 'week' ? '最近 7 天' : '累计') +
-            ' · ' + rows.length + ' 张卡有记录</div></div>' +
+            '<div class="mf-act-info"><div class="mf-act-big">' + totalReq + '<em>次</em></div>' +
+            '<div class="mf-act-cap">' + capLabel + ' · ' + rows.length + ' 张卡 · 活跃 ' + fmtShort(totalSec) + '</div></div>' +
             '<div class="mf-act-tabs">' +
             '<button type="button" data-a="act-mode" data-m="day"' + (mode === 'day' ? ' class="on"' : '') + '>今日</button>' +
             '<button type="button" data-a="act-mode" data-m="week"' + (mode === 'week' ? ' class="on"' : '') + '>7 天</button>' +
             '<button type="button" data-a="act-mode" data-m="all"' + (mode === 'all' ? ' class="on"' : '') + '>累计</button>' +
             '</div></div>' +
-            '<div class="mf-ch-title">最近 7 天</div><div class="mf-ch-days">' + bars + '</div>' +
-            '<div class="mf-ch-title">' + (mode === 'day' ? '今日' : mode === 'week' ? '7 天' : '累计') + '角色排行</div>';
+            '<div class="mf-ch-title">最近 7 天 · 点柱子看那天</div><div class="mf-ch-days">' + bars + '</div>' +
+            '<div class="mf-ch-title">' + capLabel + '角色排行</div>';
 
         if (!rows.length) {
-            html += '<div class="mf-act-empty">这段时间还没有记录。开一个角色的聊天，30 秒后就会出现。</div>';
+            html += '<div class="mf-act-empty">这段时间还没有记录。开一个角色的聊天，发送后就会出现。</div>';
         } else {
             var limit = Math.min(rows.length, 60), shown = 0, hiddenNames = [];
             html += '<div class="mf-act-list">';
             for (var i = 0; i < limit; i++) {
-                var r = rows[i], w = Math.max(3, Math.round(r.sec / top * 100));
+                var r = rows[i], w = Math.max(3, Math.round((topReq ? r.req / topReq : 0) * 100));
                 var rank = i < 3 ? ' r' + (i + 1) : '';
                 html += '<div class="mf-act-row' + rank + '" title="' + esc(r.name) + '">' +
                     '<span class="mf-act-av">' + esc(r.name.charAt(0)) + '</span>' +
                     '<span class="mf-act-main"><span class="mf-act-l1">' +
                     '<span class="mf-act-nm">' + esc(r.name) + '</span>' +
+                    '<span class="mf-act-cnt">' + r.req + ' 次</span>' +
                     '<span class="mf-act-tm">' + fmtShort(r.sec) + '</span>' +
-                    '<span class="mf-act-pc">' + (total ? Math.round(r.sec / total * 100) : 0) + '%</span></span>' +
+                    '<span class="mf-act-pc">' + (totalReq ? Math.round(r.req / totalReq * 100) : 0) + '%</span></span>' +
                     '<span class="mf-act-bar"><i style="width:' + w + '%"></i></span></span></div>';
                 shown++;
             }
@@ -15091,6 +15228,9 @@
         total: function () { return Math.round(st.total); },
         days: function () { return JSON.parse(JSON.stringify(st.days)); },
         chars: function (mode) { return charRows(mode || 'all'); },
+        reqToday: function () { return reqToday(); },
+        reqTotal: function () { return st.reqTotal; },
+        reqDays: function () { return JSON.parse(JSON.stringify(st.reqDays)); },
         charOf: function (name) {
             var n = String(name || '');
             if (!n) return null;
