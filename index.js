@@ -2072,6 +2072,10 @@
         /* v3.13.0：菜单整理（魔法棒 / 四横）+ 悬浮球吸附 */
         var KEY_MENU_HID = 'mf_menu_hidden';
         var KEY_ORB_DOCK = 'mf_orb_dock';
+        /* v3.15.0 球的家：自动探测悬浮球 + 勾选收纳 + 点代理开原功能。
+           ★ 走 localStorage，不碰 9MB settings。
+           stored:{指纹:'1'}  checked:{指纹:'1'}  tab:'页签名' */
+        var KEY_ORB_HOME = 'mf_orb_home_v1';
         /* v3.14.0 变量替换：{{char}} / {{user}} → 指定人名。
            ★ 不写 extension_settings（那东西 9MB，写一次卡 7 秒），走 localStorage。
            结构：{scope:'card'|'global', global:{...}, cards:{<角色卡名>:{...}}}
@@ -3035,19 +3039,188 @@
            #naw-fab 属于 NAI 的 IIFE，够不着它的变量。约定 window 通道：
            window.__mfOrbDock(on,persist) 由 NAI 模块实现（藏球/落盘/定位胶囊）；
            这里只管开关 UI 和初始同步。 */
-        function syncOrbSw() {
-            var sw = document.getElementById('mf-orb-sw');
-            if (!sw) return;
-            var on = rd(KEY_ORB_DOCK) === '1';
-            sw.setAttribute('aria-checked', on ? 'true' : 'false');
+        /* v3.15.0：旧的「吸进顶栏」开关已移除，改由「球的家」统一收纳。
+           老存档里的 mf_orb_dock 不再读取，但 window.__mfOrbDock 通道保留
+           （NAI 模块内部还在用，别删）。 */
+
+        /* ══ v3.15.0 球的家 ═══════════════════════════════════════════
+           旧版只认 #naw-fab 一颗，写死 id。这里改成自动探测：
+           各插件的球结构完全不同（裸 button / 容器套按钮 / 外部脚本），
+           靠「固定定位 + 接近正方形 + 大圆角 + 可点击」这四个特征扫，
+           再叠加已知 id 白名单兜底。扫到的都列出来让用户勾，防误伤。
+           ★ 收纳用 class 加透明+不可点，绝不 display:none —— 原球面板
+             按屏幕坐标定位，藏了 DOM 会弹出到角落。 */
+        var orbHomeState = { stored: {}, checked: {}, tab: '' };
+        function orbHomeLoad() {
+            try {
+                var raw = JSON.parse(rd(KEY_ORB_HOME) || '{}');
+                orbHomeState.stored = raw.stored || {};
+                orbHomeState.checked = raw.checked || {};
+                orbHomeState.tab = raw.tab || '';
+            } catch (e) { orbHomeState = { stored: {}, checked: {}, tab: '' }; }
         }
-        function applyOrbAtBoot() {
-            var on = rd(KEY_ORB_DOCK) === '1';
-            if (on && typeof window.__mfOrbDock === 'function') {
-                try { window.__mfOrbDock(true, false); } catch (e) { }
+        function orbHomeSave() {
+            wr(KEY_ORB_HOME, JSON.stringify(orbHomeState));
+        }
+        /* 已知球：id → 显示名。id 命中就直接认，不参与形状判定 */
+        var ORB_KNOWN = {
+            'naw-fab': 'NAI 生图',
+            'cd-fab': '记忆引擎'
+        };
+        var ORB_SEEN = {};   /* 本次会话扫到的球：指纹 → 元素 */
+        function orbFingerprint(el) {
+            if (el.id) return '#' + el.id;
+            var cls = (el.className && typeof el.className === 'string')
+                ? el.className.trim().split(/\s+/).filter(Boolean).slice(0, 2).join('.') : '';
+            var t = (el.getAttribute('title') || el.textContent || '').replace(/\s+/g, '').slice(0, 8);
+            return (el.tagName || 'DIV').toLowerCase() + (cls ? '.' + cls : '') + (t ? '|' + t : '');
+        }
+        function orbLabel(el, fp) {
+            if (el.id && ORB_KNOWN[el.id]) return ORB_KNOWN[el.id];
+            var t = (el.getAttribute('title') || '').trim();
+            if (t) return t.slice(0, 16);
+            return fp.replace(/^#/, '').slice(0, 16);
+        }
+        function looksLikeOrb(el) {
+            try {
+                var cs = getComputedStyle(el);
+                if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+                if (cs.position !== 'fixed' && cs.position !== 'absolute') return false;
+                var r = el.getBoundingClientRect();
+                if (r.width < 24 || r.width > 64 || r.height < 24 || r.height > 64) return false;
+                if (Math.abs(r.width - r.height) > 8) return false;
+                var br = parseFloat(cs.borderTopLeftRadius) || 0;
+                if (br < r.width * 0.35 && cs.borderTopLeftRadius !== '50%') return false;
+                /* 可点击：onclick 属性、role=button、cursor:pointer、或内部有按钮 */
+                if (el.onclick || el.getAttribute('role') === 'button' || cs.cursor === 'pointer' ||
+                    el.querySelector('button,[role="button"]')) return true;
+                return false;
+            } catch (e) { return false; }
+        }
+        function scanOrbs() {
+            var out = [], seen = {};
+            /* ① 已知 id 白名单：不管形状，先认 */
+            Object.keys(ORB_KNOWN).forEach(function (id) {
+                var el = document.getElementById(id);
+                if (!el) return;
+                var fp = '#' + id;
+                if (seen[fp]) return;
+                seen[fp] = 1;
+                out.push({ fp: fp, el: el, label: ORB_KNOWN[id], known: true });
+            });
+            /* ② 形状扫描：找 fixed/absolute 的圆形可点击元素 */
+            var all = document.body.querySelectorAll('div,button,a,span');
+            [].forEach.call(all, function (el) {
+                if (seen[orbFingerprint(el)]) return;
+                if (!looksLikeOrb(el)) return;
+                /* 排除面板/弹窗自己、顶栏胶囊、已知球的容器 */
+                if (el.closest('#mf-tb-mgmt,#top-settings-holder,#extensionsMenu,#options,#toast-container')) return;
+                var fp = orbFingerprint(el);
+                seen[fp] = 1;
+                out.push({ fp: fp, el: el, label: orbLabel(el, fp), known: false });
+            });
+            return out;
+        }
+        function orbSetStored(fp, on) {
+            var el = ORB_SEEN[fp];
+            if (el) el.classList.toggle('mf-orb-stored', !!on);
+            if (on) orbHomeState.stored[fp] = '1'; else delete orbHomeState.stored[fp];
+            orbHomeSave();
+        }
+        function orbOpen(fp) {
+            var el = ORB_SEEN[fp];
+            if (!el) return;
+            /* 点代理 = 触发原球的 click，功能 100% 走原逻辑 */
+            try {
+                if (typeof el.click === 'function') el.click();
+                else el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+            } catch (e) {
+                try { el.dispatchEvent(new MouseEvent('click', { bubbles: true })); } catch (e2) { }
             }
-            syncOrbSw();
         }
+        function renderOrbHome() {
+            var host = document.getElementById('mf-orb-home');
+            if (!host) return;
+            var list = scanOrbs();
+            ORB_SEEN = {};
+            list.forEach(function (o) { ORB_SEEN[o.fp] = o.el; });
+
+            var h = '';
+            if (!list.length) {
+                h = '<div class="mf-orb-none">没扫到悬浮球</div>';
+            } else {
+                h = '<div class="mf-orb-grid">';
+                list.forEach(function (o) {
+                    var inHome = !!orbHomeState.stored[o.fp];
+                    h += '<button type="button" class="mf-orb-card' + (inHome ? ' on' : '') +
+                        '" data-a="orb-card" data-fp="' + String(o.fp).replace(/"/g, '&quot;') + '">' +
+                        '<span class="mf-orb-dot ' + (o.known ? 'known' : '') + '"></span>' +
+                        '<span class="mf-orb-nm">' + String(o.label).replace(/[<>&]/g, '') + '</span>' +
+                        '<span class="mf-orb-st">' + (inHome ? '已收·点开用' : '未收·在屏幕') + '</span>' +
+                        '</button>';
+                });
+                h += '</div>';
+                h += '<div class="mf-orb-detected">';
+                list.forEach(function (o) {
+                    var ck = orbHomeState.checked[o.fp] !== '0';
+                    h += '<label class="mf-orb-det-row"><input type="checkbox" data-a="orb-ck" data-fp="' +
+                        String(o.fp).replace(/"/g, '&quot;') + '"' + (ck ? ' checked' : '') + '>' +
+                        '<span class="mf-orb-det-nm">' + String(o.label).replace(/[<>&]/g, '') + '</span>' +
+                        '<span class="mf-orb-det-id">' + String(o.fp).replace(/[<>&]/g, '') + '</span></label>';
+                });
+                h += '</div>';
+            }
+            host.innerHTML = h;
+            /* 恢复存档：只恢复勾过的球，避免误收新扫出来的按钮 */
+            list.forEach(function (o) {
+                if (orbHomeState.checked[o.fp] === '0') return;
+                var on = !!orbHomeState.stored[o.fp];
+                if (o.el && o.el.classList) o.el.classList.toggle('mf-orb-stored', on);
+            });
+        }
+        function orbHomeHandle(e) {
+            var card = e.target.closest('[data-a="orb-card"]');
+            if (card) {
+                var fp = card.getAttribute('data-fp');
+                if (orbHomeState.stored[fp]) orbOpen(fp);
+                else { orbSetStored(fp, true); renderOrbHome(); }
+                return true;
+            }
+            var ck = e.target.closest('[data-a="orb-ck"]');
+            if (ck) {
+                if (ck.checked) delete orbHomeState.checked[ck.getAttribute('data-fp')];
+                else orbHomeState.checked[ck.getAttribute('data-fp')] = '0';
+                orbHomeSave();
+                return true;
+            }
+            if (e.target.closest('[data-a="orb-all"]')) {
+                Object.keys(ORB_SEEN).forEach(function (fp) {
+                    if (orbHomeState.checked[fp] === '0') return;
+                    orbSetStored(fp, true);
+                });
+                renderOrbHome();
+                return true;
+            }
+            if (e.target.closest('[data-a="orb-release"]')) {
+                Object.keys(orbHomeState.stored).forEach(function (fp) { orbSetStored(fp, false); });
+                renderOrbHome();
+                return true;
+            }
+            return false;
+        }
+        /* 启动时恢复收纳状态（球可能比扩展晚注入，延迟两轮） */
+        function orbHomeBoot() {
+            orbHomeLoad();
+            ORB_SEEN = {};
+            scanOrbs().forEach(function (o) { ORB_SEEN[o.fp] = o.el; });
+            Object.keys(orbHomeState.stored).forEach(function (fp) {
+                var el = ORB_SEEN[fp];
+                if (el && el.classList && orbHomeState.checked[fp] !== '0')
+                    el.classList.add('mf-orb-stored');
+            });
+        }
+        setTimeout(orbHomeBoot, 600);
+        setTimeout(orbHomeBoot, 2500);
 
         /* ── 管理面板 ───────────────────────────────────────────────── */
         function ensurePanel() {
@@ -3065,6 +3238,7 @@
                 '<button type="button" data-t="read" class="on">阅读</button>' +
                 '<button type="button" data-t="menu">菜单</button>' +
                 '<button type="button" data-t="repl">替换</button>' +
+                '<button type="button" data-t="orb">球的家</button>' +
                 '<button type="button" data-t="about">关于</button>' +
                 '</div>' +
                 '<div class="mf-pages">' +
@@ -3114,10 +3288,7 @@
 
                 /* ── 菜单 ── */
                 '<div class="mf-page" data-p="menu" hidden>' +
-                '<div class="mf-mg-sec mf-sec-top"><span class="mf-mg-sec-t">悬浮球</span>' +
-                '<button type="button" class="mf-mg-sw" id="mf-orb-sw" role="switch" aria-checked="false" data-a="orb-dock" title="把正文配图球吸进顶栏"></button></div>' +
-                '<div class="mf-mg-hint">吸进顶栏后，球不再浮在正文上挡字——变成胶囊最右一颗（带红点）。顶栏折叠时它跟着收起，折回来又出现。</div>' +
-                '<div class="mf-mg-sec"><span class="mf-mg-sec-t">菜单整理</span>' +
+                '<div class="mf-mg-sec mf-sec-top"><span class="mf-mg-sec-t">菜单整理</span>' +
                 '<span class="mf-mg-mini" id="mf-menu-stat"></span></div>' +
                 '<div class="mf-menu-groups" id="mf-menu-groups"></div>' +
                 '<div class="mf-mg-foot"><span class="mf-grow"></span>' +
@@ -3162,6 +3333,16 @@
                 '<div class="mf-mg-foot"><button type="button" data-a="repl-clear">清空本页规则</button></div>' +
                 '</div>' +
 
+                /* ── 球的家（v3.15.0）── */
+                '<div class="mf-page" data-p="orb" hidden>' +
+                '<div class="mf-mg-sec mf-sec-top"><span class="mf-mg-sec-t">球的家</span>' +
+                '<span class="mf-mg-mini" id="mf-orb-cnt"></span></div>' +
+                '<div id="mf-orb-home"></div>' +
+                '<div class="mf-mg-foot">' +
+                '<button type="button" data-a="orb-all">全收</button>' +
+                '<button type="button" data-a="orb-release">全放</button></div>' +
+                '</div>' +
+
                 /* ── 关于 ── */
                 '<div class="mf-page" data-p="about" hidden>' +
                 '<div class="mf-mg-sec mf-sec-top"><span class="mf-mg-sec-t">版本</span></div>' +
@@ -3200,6 +3381,10 @@
                         p.hidden = p.getAttribute('data-p') !== t;
                     });
                     panel.setAttribute('data-tab', t);
+                    /* v3.15.0：记住上次页签，下次长按打开还停在这页 */
+                    orbHomeState.tab = t;
+                    orbHomeSave();
+                    if (t === 'orb') renderOrbHome();
                     if (t === 'read' && typeof window.__mfActRender === 'function') {
                         var ab = document.getElementById('mf-act-box');
                         if (ab) window.__mfActRender(ab, ab.getAttribute('data-mode') || 'day');
@@ -3211,9 +3396,13 @@
                     return;
                 }
 
-                /* v3.13.0 折叠组头 */
-                var fh = e.target.closest('.mf-menu-fold > .mf-mg-hint');
-                if (fh) { fh.parentNode.classList.toggle('open'); return; }
+                /* v3.15.0 折叠组：只认 ▾ 键，点开关/点名字都不折叠（防误触） */
+                var fa = e.target.closest('.mf-fold-ar');
+                if (fa) {
+                    var fold = fa.closest('.mf-menu-fold');
+                    if (fold) fold.classList.toggle('open');
+                    return;
+                }
 
                 /* v3.13.0 菜单项开关（运行时读取的项） */
                 var msw = e.target.closest('.mf-menu-sw');
@@ -3227,15 +3416,6 @@
                     return;
                 }
 
-                /* v3.13.0 悬浮球吸附 */
-                if (e.target.closest('[data-a="orb-dock"]')) {
-                    var orbSw = document.getElementById('mf-orb-sw');
-                    var on = orbSw.getAttribute('aria-checked') !== 'true';
-                    wr(KEY_ORB_DOCK, on ? '1' : '0');
-                    if (typeof window.__mfOrbDock === 'function') window.__mfOrbDock(on, true);
-                    syncOrbSw();
-                    return;
-                }
                 if (e.target.closest('[data-a="menu-reset"]')) {
                     /* 恢复默认：重新按规则收起内置容器 / 四横开关项 */
                     var fresh = {};
@@ -3252,6 +3432,11 @@
                     var mr = e.target.closest('.mf-act-more');
                     if (mr) mr.classList.toggle('open');
                     return;
+                }
+
+                /* v3.15.0 球的家 */
+                if (e.target.closest('[data-a="orb-card"],[data-a="orb-ck"],[data-a="orb-all"],[data-a="orb-release"]')) {
+                    orbHomeHandle(e); return;
                 }
 
                 /* v3.14.0 变量替换页 */
@@ -3600,6 +3785,21 @@
         }
         function openPanel() {
             ensurePanel();
+            /* v3.15.0：恢复上次页签 + 球的家状态 */
+            orbHomeLoad();
+            if (orbHomeState.tab) {
+                var tabs = panel.querySelectorAll('#mf-tabs button[data-t]');
+                var found = false;
+                [].forEach.call(tabs, function (b) {
+                    var on = b.getAttribute('data-t') === orbHomeState.tab;
+                    b.classList.toggle('on', on);
+                    if (on) found = true;
+                });
+                [].forEach.call(panel.querySelectorAll('.mf-page'), function (p) {
+                    p.hidden = p.getAttribute('data-p') !== orbHomeState.tab;
+                });
+                if (!found) orbHomeState.tab = '';
+            }
             buildList();
             applyFs();      /* 面板可能是刚建的，数值要补一次 */
             applyPad();
@@ -3609,10 +3809,10 @@
             var ab = document.getElementById('mf-act-box');
             if (ab && typeof window.__mfActRender === 'function') window.__mfActRender(ab, ab.getAttribute('data-mode') || 'day');
             renderMenuGroups();
-            syncOrbSw();
             renderBootLine();
             if (!replHooked) replTryHook();   /* v3.14.0：晚到的 fork 再试一次 */
             renderRepl();
+            if (orbHomeState.tab === 'orb') renderOrbHome();
             position();
             panel.classList.add('on');
         }
@@ -4165,7 +4365,7 @@
             step('decorate', decorate);
             step('apply', apply);
             /* v3.13.0：吸附状态在启动时恢复一次（NAI 模块可能比顶栏晚建球） */
-            step('orbBoot', applyOrbAtBoot);
+            /* v3.15.0：球的家用自己的延迟 boot（球比扩展晚注入），这里不再调旧的吸附 */
             return true;
         }
 
@@ -12858,56 +13058,26 @@
 
         bindShell(fab, mini, overlay, modal);
 
-        /* ═════════ v3.13.0 悬浮球吸附进顶栏 ═════════════════════════
-           球（#naw-fab）是本 IIFE 建的，顶栏模块够不着。约定 window 通道
-           __mfOrbDock(on,persist)：
-             · on  → 球本体藏起来；在 #top-settings-holder 里插一颗 .mf-tb-orb，
-                    点它 = fab.click()（复用 bindShell 已绑定的开面板逻辑）
-             · off → 删掉那颗图标，球本体恢复
-           顶栏折叠（body.mf-tb-col）时，holder 里的非 .mf-tb-tg 会被 CSS
-           收起来，orb 一样跟着消失 —— 正是主人要的「折叠就看不见」。 */
-        var ORB_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ' +
-            'stroke-linecap="round" stroke-linejoin="round"><rect x="3.4" y="3.4" width="17.2" height="17.2" rx="3.4"/>' +
-            '<circle cx="8.6" cy="8.6" r="1.5"/><path d="M20.6 15.2l-4.8-4.8L5.2 21"/></svg>';
-        function dockedOrb() { return document.getElementById('mf-tb-orb'); }
-        function ensureDockedOrb() {
-            var o = dockedOrb();
-            if (o) return o;
-            var holder = byId('top-settings-holder');
-            if (!holder) return null;
-            o = document.createElement('div');
-            o.id = 'mf-tb-orb';
-            o.className = 'mf-tb-orb';
-            o.title = '正文配图（已吸进顶栏）';
-            o.innerHTML = '<div class="mf-tb-orbi" role="button" tabindex="0">' + ORB_SVG + '</div>';
-            /* 放在折叠键前面、其余图标之后 —— 「最右、折叠键左边」 */
-            var tg = holder.querySelector('.mf-tb-tg');
-            holder.insertBefore(o, tg || null);
-            var inner = o.querySelector('.mf-tb-orbi');
-            function open(e) {
-                if (e) { e.preventDefault(); e.stopPropagation(); }
-                try { fab.click(); } catch (er) { }
-            }
-            inner.addEventListener('click', open);
-            inner.addEventListener('keydown', function (e) {
-                if (e.key === 'Enter' || e.key === ' ') open(e);
-            });
-            return o;
-        }
+        /* ═════════ v3.15.0 悬浮球收纳改由「球的家」统一管 ═══════════
+           旧的「吸进顶栏」方案已废弃：不再往顶栏插 orb 图标，也不再
+           display:none（那会让原球面板按屏幕坐标弹到角落）。
+           __mfOrbDock 保留为兼容通道，只切 body class；真正的收纳走
+           顶栏模块的 .mf-orb-stored（透明 + 不可点）。 */
         window.__mfOrbDock = function (on, persist) {
             on = !!on;
             document.body.classList.toggle('mf-orb-docked', on);
-            try { fab.style.display = on ? 'none' : ''; } catch (e) { }
-            if (on) ensureDockedOrb();
-            else {
-                var o = dockedOrb();
-                if (o) o.remove();
-                mini.classList.remove('on');
-            }
+            /* 清掉旧版可能留下的顶栏 orb 图标 */
+            var old = document.getElementById('mf-tb-orb');
+            if (old) { try { old.remove(); } catch (e) { } }
+            if (!on) mini.classList.remove('on');
             if (persist) { try { localStorage.setItem('mf_orb_dock', on ? '1' : '0'); } catch (e) { } }
         };
-        /* 启动时若存档是吸附态，球建好就立刻收进去 */
-        try { if (localStorage.getItem('mf_orb_dock') === '1') window.__mfOrbDock(true, false); } catch (e) { }
+        /* 启动时清掉旧版残留：老存档的吸附态不再自动生效 */
+        try {
+            var oldOrb = document.getElementById('mf-tb-orb');
+            if (oldOrb) oldOrb.remove();
+            document.body.classList.remove('mf-orb-docked');
+        } catch (e) { }
 
         renderRoles();
         renderPrompt();

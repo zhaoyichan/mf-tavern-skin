@@ -7418,3 +7418,70 @@ body.mf-orb-docked #naw-fab { display:none !important; }
 #mf-tb-mgmt .mf-repl-pvr.on span { color:var(--d-ink); font-weight:600; }
 #mf-tb-mgmt .mf-repl-pvr code { font-family:var(--d-mono); font-size:10px; color:var(--d-gold-dk); }
 #mf-tb-mgmt .mf-repl-pvr b { color:var(--d-red); }
+
+/* ── v3.15.0 球的家 ── */
+/* 收纳：只透明 + 不可点，绝不 display:none（原球面板按坐标定位） */
+.mf-orb-stored{
+  opacity:0 !important; pointer-events:none !important;
+  filter:blur(2px); transition:opacity .28s ease,filter .28s ease;
+}
+#mf-tb-mgmt .mf-orb-grid{
+  display:grid; grid-template-columns:repeat(3,1fr); gap:7px; margin-bottom:10px;
+}
+#mf-tb-mgmt .mf-orb-card{
+  display:flex; flex-direction:column; align-items:center; gap:5px;
+  padding:10px 5px 8px; margin:0 !important; cursor:pointer;
+  border:1px solid var(--d-line2); border-radius:10px;
+  background:linear-gradient(158deg,rgba(255,253,248,.96),rgba(248,239,225,.94));
+  box-shadow:inset 0 1px 0 #fff,0 4px 12px -10px rgba(80,55,30,.5);
+  transition:.16s; font:inherit; text-align:center;
+}
+#mf-tb-mgmt .mf-orb-card:hover{border-color:var(--d-red);transform:translateY(-2px)}
+#mf-tb-mgmt .mf-orb-card.on{
+  border-color:var(--d-gold-dk);
+  background:linear-gradient(158deg,rgba(255,253,248,.98),rgba(243,231,211,.96));
+}
+#mf-tb-mgmt .mf-orb-dot{
+  width:30px;height:30px;border-radius:50%;flex:0 0 auto;
+  border:1px solid var(--d-line2);background:rgba(168,132,63,.10);
+  box-shadow:inset 0 1px 2px rgba(80,55,30,.10);
+}
+#mf-tb-mgmt .mf-orb-card.on .mf-orb-dot{
+  border-color:var(--d-gold-dk);
+  background:radial-gradient(circle at 34% 28%,var(--d-red-lt),var(--d-red-dk));
+  box-shadow:inset 0 1px 2px rgba(255,255,255,.25),0 3px 8px -4px rgba(156,38,38,.6);
+}
+#mf-tb-mgmt .mf-orb-dot.known{
+  background:linear-gradient(150deg,var(--d-gold-lt),var(--d-gold-dk));
+  border-color:var(--d-gold-dk);
+}
+#mf-tb-mgmt .mf-orb-card.on .mf-orb-dot.known{
+  background:radial-gradient(circle at 34% 28%,var(--d-red-lt),var(--d-red-dk));
+}
+#mf-tb-mgmt .mf-orb-nm{
+  font-size:10.5px;font-weight:700;color:var(--d-ink);line-height:1.25;
+  max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+#mf-tb-mgmt .mf-orb-st{font-size:9px;color:var(--d-ink3);font-family:var(--d-mono)}
+#mf-tb-mgmt .mf-orb-card.on .mf-orb-st{color:var(--d-red)}
+#mf-tb-mgmt .mf-orb-none{
+  font-size:10.5px;color:var(--d-ink3);text-align:center;padding:16px 4px;
+  border:1px dashed var(--d-line2);border-radius:10px;
+}
+#mf-tb-mgmt .mf-orb-detected{
+  border:1px solid var(--d-line2);border-radius:9px;overflow:hidden;
+  background:rgba(255,255,255,.55);margin-bottom:9px;
+}
+#mf-tb-mgmt .mf-orb-det-row{
+  display:flex;align-items:center;gap:7px;padding:7px 9px;font-size:10.5px;cursor:pointer;
+}
+#mf-tb-mgmt .mf-orb-det-row + .mf-orb-det-row{border-top:1px solid var(--d-line)}
+#mf-tb-mgmt .mf-orb-det-row:hover{background:rgba(168,132,63,.07)}
+#mf-tb-mgmt .mf-orb-det-row input{
+  width:13px;height:13px;flex:0 0 auto;margin:0;cursor:pointer;accent-color:var(--d-red);
+}
+#mf-tb-mgmt .mf-orb-det-nm{flex:1;color:var(--d-ink2)}
+#mf-tb-mgmt .mf-orb-det-id{
+  font-size:8.5px;color:var(--d-ink3);font-family:var(--d-mono);
+  max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
