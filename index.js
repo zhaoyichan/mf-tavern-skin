@@ -128,7 +128,7 @@
 
     if (window.__mfTavernSkin) return;              // 防重复执行
 
-    var VERSION = '3.16.1';
+    var VERSION = '3.16.2';
     var APP = window.__mfTavernSkin = { version: VERSION, modules: {} };
     var LOG = '[米白护眼]';
 
@@ -3325,10 +3325,10 @@
                 '<span class="mf-fs-v mf-pad-v" data-a="pad0" title="点击恢复默认 3.5%"></span>' +
                 '<button type="button" data-a="pad+" title="正文离两边远一点">+</button>' +
                 '</div></div>' +
-                '<div class="mf-mg-sec"><span class="mf-mg-sec-t">发送次数</span>' +
+                '<div class="mf-mg-sec"><span class="mf-mg-sec-t">请求次数</span>' +
                 '<div class="mf-fs">' +
-                '<span class="mf-fs-v" id="mf-act-v" title="只统计你在输入框真发出去的消息，重生成不算；只记本地，不写设置">—</span>' +
-                '<button type="button" class="mf-fs-w" data-a="act-list" title="按角色看次数与时长">明细</button>' +
+                '<span class="mf-fs-v" id="mf-act-v" title="每向 AI 请求一次就 +1，含重生成 / 继续生成 / 滑动换回复；预览式生成不算。只记本地，不写设置">—</span>' +
+                '<button type="button" class="mf-fs-w" data-a="act-list" title="按角色看请求次数与时长">明细</button>' +
                 '<button type="button" class="mf-fs-w" data-a="act-clear" title="清空统计">清零</button>' +
                 '</div></div>' +
                 /* 图表默认就展开：主人要「阅读页直接看活跃时长图表」 */
@@ -3893,7 +3893,7 @@
            结果是「检查更新」永远认为线上有新版本，每次打开都弹一次，
            点更新又什么都没变（本来就是最新），下次再弹。
            现在跟着 manifest 的真实版本走（由文件开头的 VERSION 广播过来）。 */
-        var MF_VERSION = (window.__mfTavernSkin && window.__mfTavernSkin.version) || '3.16.1';
+        var MF_VERSION = (window.__mfTavernSkin && window.__mfTavernSkin.version) || '3.16.2';
         var MF_CHANGELOG_URL = 'https://raw.githubusercontent.com/zhaoyichan/mf-tavern-skin/main/CHANGELOG.json';
         var MF_REPO_MANIFEST = 'https://raw.githubusercontent.com/zhaoyichan/mf-tavern-skin/main/manifest.json';
         var MF_FALLBACK_LOG = [
@@ -15038,10 +15038,11 @@
     /* ★ v3.16.1 修：原来写的 #send_button / #send 都不存在，真实 id 是 send_but；
        #send_form 在这个客户端里是 <div>，没有 submit 事件 —— 两路全哑，次数永远 0。
 
-       现在「事件优先，DOM 兜底」，两者只留一个，避免同一条消息记两次：
-         ① eventSource 的 MESSAGE_SENT —— 消息真落进聊天才算，重生成/继续生成天然不算，最准
-         ② 没有这个事件的旧版，才退回 #send_but 点击 + 输入框裸回车
-       ②如果绑了，要求输入框非空，防止点发送按钮触发「继续生成」被误记。 */
+       v3.16.2 口径：算「向 AI 请求了几次」，不再算「发了几条消息」。
+       所以主路是 GENERATION_STARTED（每次触发生成 +1，含重生成/继续/滑动），
+       不挂 MESSAGE_SENT，避免同一次发送被两个事件记两遍。
+       只有连 GENERATION_STARTED 都没有的老客户端，才退回 #send_but 点击 + 裸回车；
+       那条路要求输入框非空，防止点发送按钮触发「继续生成」被误记。 */
     var sendMode = '';        /* '' 未定 | 'evt' 事件路 | 'dom' 点击路 */
     var sendBound = {};
     function bumpFromClick() {
@@ -15077,14 +15078,21 @@
             var c = (window.SillyTavern && window.SillyTavern.getContext) ? window.SillyTavern.getContext() : null;
             if (!c || !c.eventSource || !c.eventTypes) return false;
             var et = c.eventTypes, es = c.eventSource, done = false;
-            if (et.MESSAGE_SENT) {
-                es.on(et.MESSAGE_SENT, function () { bumpReq(); });
-                done = true;
-            } else if (et.GENERATION_STARTED) {
-                /* 老版本没有 MESSAGE_SENT，只认 normal（用户真发消息） */
-                es.on(et.GENERATION_STARTED, function (type) {
-                    if (type === 'normal' || type === 'send') bumpReq();
+            /* ★ v3.16.2 口径改成「向 AI 请求了几次」：
+               每次触发生成都 +1 —— 含重新生成、继续生成、滑动换回复、替身发言。
+               只排除 dry run（预览/不落盘的试探性生成），那种不算真请求。
+               不再同时挂 MESSAGE_SENT，否则一次发送会被记两遍。 */
+            if (et.GENERATION_STARTED) {
+                es.on(et.GENERATION_STARTED, function () {
+                    /* 参数顺序各版本不一，只要出现 true 就当 dry run 跳过 */
+                    for (var i = 0; i < arguments.length; i++) {
+                        if (arguments[i] === true) return;
+                    }
+                    bumpReq();
                 });
+                done = true;
+            } else if (et.MESSAGE_SENT) {
+                es.on(et.MESSAGE_SENT, function () { bumpReq(); });
                 done = true;
             }
             if (done) { sendMode = 'evt'; }
@@ -15210,7 +15218,7 @@
             var box = document.getElementById('mf-act-box');
             if (box && !box.hidden) window.__mfActRender(box, box.getAttribute('data-mode') || 'day');
         } catch (e) { }
-        try { if (window.toastr) toastr.info('发送次数与活跃时长已清零'); } catch (e) { }
+        try { if (window.toastr) toastr.info('请求次数与活跃时长已清零'); } catch (e) { }
     };
 
     /* v3.13.0 图表版：环形榜首占比 + 近 7 天柱状 + 角色降序 + 未聊折叠。
@@ -15276,7 +15284,7 @@
             '<div class="mf-ch-title">' + capLabel + '角色排行</div>';
 
         if (!rows.length) {
-            html += '<div class="mf-act-empty">这段时间还没有记录。开一个角色的聊天，发送后就会出现。</div>';
+            html += '<div class="mf-act-empty">这段时间还没有请求记录。开一个角色的聊天，发一条就会有了。</div>';
         } else {
             var limit = Math.min(rows.length, 60), shown = 0, hiddenNames = [];
             html += '<div class="mf-act-list">';
