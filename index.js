@@ -324,6 +324,7 @@ function mfHotCleanup() {
             '__mfActRender', '__mfActiveRefresh', '__mfActiveClear', '__mfOrbDock',
             '__mfBootExtra', '__mfInjectDlg', '__mfReinstallSkeleton',
             '__mfReplText', '__mfReplInstall', '__mfReplState',
+            '__mfGenRescue',
             '__mfChatPhoto', '__mfPhotoAPI', '__mfScrollNote', '__mfScrollPerf',
             '__mfWbDiag', '__mfWbPerf'].forEach(function (key) {
                 try { delete window[key]; } catch (e) { window[key] = null; }
@@ -3717,6 +3718,12 @@ try {
                 '<button type="button" data-a="hotreload">重载皮肤（不用重启酒馆）</button>' +
                 '</div>' +
                 '<div class="mf-mg-hint mf-hot-hint">改完代码或更新完点一下，面板当场换新。样式也一起重载。</div>' +
+                '<div class="mf-mg-sec"><span class="mf-mg-sec-t">生成卡住</span></div>' +
+                '<div class="mf-about-btns mf-hot-btns">' +
+                '<button type="button" data-a="genrescue">强制复位生成状态</button>' +
+                '</div>' +
+                '<div class="mf-mg-hint mf-hot-hint">停止键（圆形）和发送键同时消失、或者点了发送没反应，点这里。' +
+                '它只修按钮和状态，不动你输入框里的字，也不删消息。</div>' +
                 '<div class="mf-mg-sec"><span class="mf-mg-sec-t">恢复</span></div>' +
                 '<div class="mf-about-btns">' +
                 '<button type="button" data-a="reset">全部设置恢复默认</button>' +
@@ -3880,6 +3887,19 @@ try {
                         try { window.__mfHotReload(); }
                         catch (err) { notice('重载失败：' + String(err && err.message || err), { ms: 5000, wide: true }); }
                     }, 600);
+                } else if (a === 'genrescue') {
+                    /* v3.20.0：生成卡住时的一条自救路 */
+                    var R = window.__mfGenRescue;
+                    if (!R || typeof R.kick !== 'function') {
+                        notice('这个版本没带自救模块，重载皮肤一次再来', { ms: 4000 });
+                        return;
+                    }
+                    notice('正在复位…', { ms: 1200 });
+                    R.kick().then(function (r) {
+                        if (r === '已复位') notice('已复位，可以继续了', { ms: 2600 });
+                        else if (r === '需要重载') notice('复位无效，页面得重载一次', { ms: 4600, wide: true });
+                        else if (r) notice(String(r), { ms: 2200 });
+                    });
                 } else if (a === 'reset') {
                     hidden = {};
                     wr(KEY_HID, '[]');
@@ -17787,4 +17807,274 @@ try {
     setTimeout(bind, 900);
 
     console.log('[mf-verify] 验模模块就绪 v3.18.1');
+})();
+
+/* ═════════════════════════════════════════════════════════════════════════
+   生成卡死自救（v3.20.0）
+   ─────────────────────────────────────────────────────────────────────────
+   用户 2026-12-02 报的现象（手机端 + 流式 + 中转站）：
+     长消息生成中 → 点停止 → 停止键（圆形）消失、发送键（小飞机）也没回来
+     → 那个位置变成一块空白、点不动 → 想发新消息发不出去 → 退出时还提示
+     「请停止消息的生成」。
+
+   这不是皮肤把它藏没了，是酒馆「生成中」这个内部开关没归零：
+     · 停止键已隐藏（abort 发出去了）
+     · 发送键没恢复（清理没走完）
+     · 界面看起来停了，逻辑还认为在生成，于是后续操作全被拦
+
+   我们能做的两件事（不改酒馆内部变量，只修可见状态 + 尽量触发它自己的停止）：
+     ① 检测：两颗按钮同时不可见超过 2.5 秒 → 判定卡住（正常永远只有一颗可见）
+        另一种卡住：发送键回来了、但点它没反应（内部开关没复位）
+     ② 复位：先调酒馆自己的 stopGeneration()，再把两颗按钮的可见性摆正，
+        还不行就给「重载页面」——那是唯一 100% 有效的兜底。
+
+   ★ 不碰 #send_textarea 里用户打的字，不删消息，不改聊天数据。
+   ★ 提示条自带内联样式，skin.css 挂了也能显示。
+   ═════════════════════════════════════════════════════════════════════════ */
+(function () {
+    if (window.__mfGenRescue) return;
+    var api = window.__mfGenRescue = {};
+
+    var genAt = 0;        /* 最近一次开始生成的时间 */
+    var emptyAt = 0;      /* 两颗按钮同时不可见，从何时开始 */
+    var clickAt = 0;      /* 最近一次点发送的时间 */
+    var clickVal = '';    /* 点发送时输入框里的内容 */
+    var lastKick = 0;     /* 上次强踢时间，防连点 */
+    var tipEl = null;
+    var tipTimer = 0;
+
+    function $(id) { return document.getElementById(id); }
+    function ctx() {
+        try {
+            return (window.SillyTavern && window.SillyTavern.getContext)
+                ? window.SillyTavern.getContext() : null;
+        } catch (e) { return null; }
+    }
+
+    /* 真可见：有占位、且 display / visibility / opacity 都正常。
+       只看 style.display 不够——酒馆有的地方用 class 藏，有的用 opacity。 */
+    function vis(el) {
+        if (!el) return false;
+        try {
+            var r = el.getBoundingClientRect();
+            if (r.width < 1 || r.height < 1) return false;
+            var s = window.getComputedStyle(el);
+            if (s.display === 'none' || s.visibility === 'hidden') return false;
+            if (parseFloat(s.opacity || '1') < 0.05) return false;
+            return true;
+        } catch (e) { return false; }
+    }
+
+    /* 酒馆的停止函数：ctx → window → /script.js 模块导出，三处都试 */
+    function findStop() {
+        try {
+            var c = ctx();
+            if (c && typeof c.stopGeneration === 'function') return c.stopGeneration.bind(c);
+        } catch (e) { }
+        try {
+            if (typeof window.stopGeneration === 'function') return window.stopGeneration;
+        } catch (e) { }
+        return null;
+    }
+
+    api.stopGen = function () {
+        var fn = findStop();
+        if (fn) { try { fn(); return true; } catch (e) { } }
+        try {
+            import('/script.js').then(function (m) {
+                if (m && typeof m.stopGeneration === 'function') {
+                    try { m.stopGeneration(); } catch (e) { }
+                }
+            }).catch(function () { });
+        } catch (e) { }
+        return false;
+    };
+
+    /* ── 提示条 ───────────────────────────────────────────────── */
+    function hideTip() {
+        if (tipTimer) { clearTimeout(tipTimer); tipTimer = 0; }
+        if (tipEl) {
+            try { tipEl.style.opacity = '0'; } catch (e) { }
+            var n = tipEl;
+            tipEl = null;
+            setTimeout(function () { if (n && n.parentNode) n.parentNode.removeChild(n); }, 260);
+        }
+    }
+
+    function showTip(title, sub, opts) {
+        hideTip();
+        try {
+            var el = document.createElement('div');
+            el.id = 'mf-gr-tip';
+            el.style.cssText =
+                'position:fixed;left:50%;bottom:84px;transform:translateX(-50%);' +
+                'z-index:2147483600;max-width:min(340px,calc(100vw - 28px));' +
+                'background:#2b2521;color:#f3ead9;border-radius:13px;padding:10px 12px;' +
+                'font-family:inherit;font-size:12px;line-height:1.6;' +
+                'box-shadow:0 14px 34px -12px rgba(0,0,0,.65);opacity:0;' +
+                'transition:opacity .22s ease;display:flex;flex-direction:column;gap:8px;';
+            el.innerHTML =
+                '<div style="display:flex;gap:8px;align-items:flex-start">' +
+                '<span style="flex:1"><b>' + title + '</b>' +
+                (sub ? '<br><span style="opacity:.72">' + sub + '</span>' : '') + '</span>' +
+                '<span data-x="1" style="cursor:pointer;opacity:.5;padding:0 2px">✕</span></div>' +
+                '<div style="display:flex;gap:7px">' +
+                '<span data-k="kick" style="cursor:pointer;background:#f6ecd9;color:#7d1d1d;' +
+                'border-radius:8px;padding:4px 11px;font-weight:600">强制复位</span>' +
+                '<span data-k="reload" style="cursor:pointer;background:rgba(255,255,255,.1);' +
+                'color:#f3ead9;border-radius:8px;padding:4px 11px">重载页面</span>' +
+                '<span style="flex:1"></span>' +
+                '<span data-k="later" style="cursor:pointer;opacity:.55;padding:4px 2px">先不管</span>' +
+                '</div>';
+            document.body.appendChild(el);
+            tipEl = el;
+            requestAnimationFrame(function () { el.style.opacity = '1'; });
+
+            el.addEventListener('click', function (e) {
+                var t = e.target;
+                var k = t.getAttribute && t.getAttribute('data-k');
+                var x = t.getAttribute && t.getAttribute('data-x');
+                if (x) { hideTip(); return; }
+                if (k === 'kick') {
+                    hideTip();
+                    api.kick();
+                } else if (k === 'reload') {
+                    hideTip();
+                    location.reload();
+                } else if (k === 'later') {
+                    hideTip();
+                }
+            });
+
+            tipTimer = setTimeout(hideTip, opts && opts.ms ? opts.ms : 15000);
+        } catch (e) { }
+    }
+
+    /* ── 强制复位 ─────────────────────────────────────────────── */
+    api.kick = function () {
+        var now = Date.now();
+        if (now - lastKick < 1200) return Promise.resolve('刚点过，稍等');
+        lastKick = now;
+
+        api.stopGen();
+
+        return new Promise(function (res) {
+            setTimeout(function () {
+                /* 摆正两颗按钮：停止键收起、发送键放出来。
+                   只清「藏」的那一层，不碰酒馆自己写的其他内联样式。 */
+                try {
+                    var st = $('mes_stop');
+                    if (st) {
+                        st.style.display = 'none';
+                        st.classList.add('displayNone');
+                    }
+                } catch (e) { }
+                try {
+                    var sb = $('send_but');
+                    if (sb) {
+                        sb.style.display = '';
+                        sb.classList.remove('displayNone');
+                    }
+                } catch (e) { }
+                try {
+                    var ta = $('send_textarea');
+                    if (ta) {
+                        ta.disabled = false;
+                        ta.classList.remove('disabled');
+                        ta.removeAttribute('readonly');
+                    }
+                } catch (e) { }
+                try {
+                    document.body.classList.remove('mf-gen-stuck');
+                } catch (e) { }
+
+                /* 再看一眼：两颗都还不可见 → 说明是更深层的卡，只能重载 */
+                setTimeout(function () {
+                    var ok = vis($('send_but')) || vis($('mes_stop'));
+                    emptyAt = 0; genAt = 0;
+                    if (ok) res('已复位');
+                    else {
+                        showTip('复位没成功', '按钮还是不出来，只能重载页面了。输入框里的字会丢。', { ms: 20000 });
+                        res('需要重载');
+                    }
+                }, 500);
+            }, 620);
+        });
+    };
+
+    /* ── 心跳：一秒看一眼 ────────────────────────────────────── */
+    setInterval(function () {
+        var sb = vis($('send_but'));
+        var st = vis($('mes_stop'));
+
+        /* 情形一：两颗都不见了。
+           ★ 三道闸，缺一不可，否则会误报：
+             · 元素得真的存在（手机端万一换了 id，两个都找不到时会一直被当成卡住）
+             · 刚才真的开始过生成（genAt>0）。冷启动、面板还没渲染好时不会误判
+             · 持续 2.5 秒 —— 生成开始/结束那一瞬间本来就会有短暂的空窗 */
+        if (!sb && !st) {
+            var hasBtn = $('send_but') || $('mes_stop');
+            if (!hasBtn || !genAt) emptyAt = 0;
+            else if (!emptyAt) emptyAt = Date.now();
+            else if (Date.now() - emptyAt > 2500 && !tipEl) {
+                showTip('生成好像卡住了',
+                    '停止键和发送键都不见了，酒馆那个「正在生成」的开关没归零。', { ms: 15000 });
+            }
+        } else {
+            emptyAt = 0;
+        }
+
+        /* 情形二：发送键回来了，但点了没反应（输入框的字没被清空、也没开始新生成）
+           判定窗口 1.4 秒，避免把人手慢当成卡住 */
+        if (clickAt && Date.now() - clickAt > 1400) {
+            var ta = $('send_textarea');
+            var same = ta && String(ta.value || '') === clickVal && clickVal !== '';
+            var started = genAt > clickAt;
+            clickAt = 0;
+            if (same && !started && !tipEl && vis($('send_but'))) {
+                showTip('这条没发出去',
+                    '发送键点了没反应，生成状态可能没解除。复位一下试试。', { ms: 15000 });
+            }
+        }
+    }, 1000);
+
+    /* ── 事件：记录生成开始 / 结束 ───────────────────────────── */
+    function bind() {
+        var ok = false;
+        try {
+            var c = ctx();
+            var E = c && (c.eventTypes || c.event_types);
+            var es = c && c.eventSource;
+            if (es && E && E.GENERATION_STARTED) {
+                es.on(E.GENERATION_STARTED, function (type, opt, dryRun) {
+                    if (dryRun) return;
+                    genAt = Date.now();
+                    emptyAt = 0;
+                });
+                if (E.GENERATION_ENDED) es.on(E.GENERATION_ENDED, function () { genAt = 0; });
+                if (E.GENERATION_STOPPED) es.on(E.GENERATION_STOPPED, function () { genAt = 0; });
+                ok = true;
+            }
+        } catch (e) { }
+        return ok;
+    }
+    if (!bind()) { setTimeout(bind, 1200); setTimeout(bind, 4000); }
+
+    /* ── 点发送时留个快照，用来判断「点了没反应」 ─────────────── */
+    function hookSend() {
+        var sb = $('send_but');
+        if (!sb) return false;
+        if (sb.__mfGrHooked) return true;
+        sb.__mfGrHooked = true;
+        /* 捕获阶段先记，酒馆自己的处理在冒泡阶段 */
+        sb.addEventListener('click', function () {
+            var ta = $('send_textarea');
+            clickVal = ta ? String(ta.value || '') : '';
+            clickAt = clickVal ? Date.now() : 0;
+        }, true);
+        return true;
+    }
+    if (!hookSend()) { setTimeout(hookSend, 1500); setTimeout(hookSend, 5000); }
+
+    console.log('[mf-genrescue] 生成卡死自救就绪 v3.20.0');
 })();
