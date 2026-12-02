@@ -16052,9 +16052,20 @@ try {
        在 1.5 万节点的页面上不是零成本 —— 诊断不该变成负担。
        现在只留启动窗口，够验证顶栏是否挂上；想长期采：localStorage.mf_diag_always='1'。
        想彻底关：localStorage.mf_diag='0' 后刷新。 */
-    var on = true;
-    try { on = localStorage.getItem('mf_diag') !== '0'; } catch (e) { }
-    if (!on) return;
+    /* ★ v3.20.1：默认彻底关闭。
+       老版本默认开，回传地址写死 127.0.0.1:8765 —— 那是我这台电脑上的接收服务。
+       手机端打开时 127.0.0.1 指向的是手机自己，永远连不上，结果是：
+         ① 角落里一直挂「回传失败 N 次 / 本地缓存 N 条」（那行字画出后不会消失）
+         ② 白攒一堆永远发不出去的缓存
+       探针本身只是诊断用的，不是插件功能。现在默认不启动；
+       真要测性能就手动 localStorage.mf_diag='1' 再刷新。 */
+    var on = false;
+    try { on = localStorage.getItem('mf_diag') === '1'; } catch (e) { }
+    if (!on) {
+        /* 顺手清掉以前攒下的无效缓存，免得一直占着 localStorage */
+        try { localStorage.removeItem('mf_diag_buf'); } catch (e) { }
+        return;
+    }
     var ALWAYS = false;
     try { ALWAYS = localStorage.getItem('mf_diag_always') === '1'; } catch (e) { }
     var DEAD = ALWAYS ? Infinity : 100000;
