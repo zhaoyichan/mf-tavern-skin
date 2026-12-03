@@ -834,14 +834,30 @@ try {
         }
         if (!mount()) timer = setInterval(tick, 500);
 
-        // 快捷回复栏被关掉 / 切到 popout 模式时，把手跟着藏起来
-        // ★ 2026-11-05 性能：原来 1000ms 永久空转。改成 2000ms + 后台标签页直接跳过
-        // ★ v2.8.0 性能：2000ms → 5000ms（这个动作只是显示/隐藏，不急）
+        /* 快捷回复栏被关掉 / 切到 popout 模式时，把手跟着藏起来。
+           ★ 2026-11-05 性能：原来 1000ms 永久空转。改成 2000ms + 后台标签页直接跳过
+           ★ v2.8.0 性能：2000ms → 5000ms（这个动作只是显示/隐藏，不急）
+           ★ v3.20.2 修两个真机洞（用户 2026-12-03 手机端报「小勾和整排按钮都没了」）：
+             ① 原来 `if (!h) return` —— 把手一旦被删（热重载清理 / 快速回复扩展
+                重建 #send_form），这段轮询就永久摆烂，再也不重建。现在栏还在就补挂。
+             ② 原来栏没了只藏把手，却留着 body.mf-qr-js —— 那个标记正好废掉
+                CSS 兜底「点输入框展开」，结果小勾没了、点输入框也不弹，两头够不着。
+                现在栏没了就撤掉标记，让兜底规则接管。 */
         setInterval(function () {
             if (document.hidden) return;
+            var hasBar = !!byId('qr--bar');
             var h = byId(HANDLE_ID);
-            if (!h) return;
-            h.style.display = byId('qr--bar') ? '' : 'none';
+            if (!h && hasBar) {
+                mount();                       /* 把手被删了 → 栏还在就补回来 */
+                h = byId(HANDLE_ID);
+            }
+            if (!hasBar) {
+                document.body.classList.remove('mf-qr-js');   /* 交还 CSS 兜底 */
+                if (h) h.style.display = 'none';
+                return;
+            }
+            document.body.classList.add('mf-qr-js');
+            if (h) h.style.display = '';
         }, 5000);
     }
 
