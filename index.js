@@ -3739,7 +3739,15 @@ try {
                 '<button type="button" data-a="genrescue">强制复位生成状态</button>' +
                 '</div>' +
                 '<div class="mf-mg-hint mf-hot-hint">停止键（圆形）和发送键同时消失、或者点了发送没反应，点这里。' +
-                '它只修按钮和状态，不动你输入框里的字，也不删消息。</div>' +
+                '它只修按钮和状态，不动你输入框里的字，也不删消息。已经改成手动，不会再自动弹窗。</div>' +
+                /* ★ v3.21.0：静音保活开关。关掉后切到别的音乐 App 音量不会被压小。
+                   注：这是"生成时后台保活"用的静音音频，不是生成完成提示音。 */
+                '<div class="mf-mg-row" id="mf-ka-row">' +
+                '<span class="mf-mg-name">静音保活（后台不断生成）</span>' +
+                '<button type="button" class="mf-mg-sw" role="switch" data-a="ka-audio" aria-checked="true"></button>' +
+                '</div>' +
+                '<div class="mf-mg-hint mf-hot-hint">开着＝切到别的 App 生成也不容易断，但通知栏可能出现"正在播放"、' +
+                '别的音乐可能被压小音量。若你不需要后台生成，关掉它就没这些副作用。生成完成的提示音不受影响。</div>' +
                 '<div class="mf-mg-sec"><span class="mf-mg-sec-t">恢复</span></div>' +
                 '<div class="mf-about-btns">' +
                 '<button type="button" data-a="reset">全部设置恢复默认</button>' +
@@ -3775,7 +3783,15 @@ try {
                         if (ab) window.__mfActRender(ab, ab.getAttribute('data-mode') || 'day');
                     }
                     if (t === 'menu') renderMenuGroups();
-                    if (t === 'about') renderBootLine();
+                    if (t === 'about') {
+                        renderBootLine();
+                        try {
+                            var kaSw2 = panel.querySelector('[data-a="ka-audio"]');
+                            if (kaSw2 && window.__mfKaAudio && typeof window.__mfKaAudio.get === 'function') {
+                                kaSw2.setAttribute('aria-checked', window.__mfKaAudio.get() ? 'true' : 'false');
+                            }
+                        } catch (e) { }
+                    }
                     if (t === 'repl') renderRepl();
                     if (t === 'ver' && typeof window.__mfVerRender === 'function') window.__mfVerRender();
                     position();
@@ -3916,6 +3932,17 @@ try {
                         else if (r === '需要重载') notice('复位无效，页面得重载一次', { ms: 4600, wide: true });
                         else if (r) notice(String(r), { ms: 2200 });
                     });
+                } else if (a === 'ka-audio') {
+                    /* ★ v3.21.0：静音保活开关。GenKA 模块经 window.__mfKaAudio 暴露读写 */
+                    var KA = window.__mfKaAudio;
+                    if (!KA || typeof KA.set !== 'function') {
+                        notice('这个版本的保活模块没带开关，重载皮肤一次', { ms: 4000 });
+                        return;
+                    }
+                    var nv = !KA.get();
+                    KA.set(nv);
+                    b.setAttribute('aria-checked', nv ? 'true' : 'false');
+                    notice(nv ? '静音保活已开' : '静音保活已关（提示音不受影响）', { ms: 2600 });
                 } else if (a === 'reset') {
                     hidden = {};
                     wr(KEY_HID, '[]');
@@ -4240,6 +4267,13 @@ try {
             if (ab && typeof window.__mfActRender === 'function') window.__mfActRender(ab, ab.getAttribute('data-mode') || 'day');
             renderMenuGroups();
             renderBootLine();
+            /* v3.21.0：静音保活开关状态同步（GenKA 的 cfg 是私有的，走通道读） */
+            try {
+                var kaSw = panel.querySelector('[data-a="ka-audio"]');
+                if (kaSw && window.__mfKaAudio && typeof window.__mfKaAudio.get === 'function') {
+                    kaSw.setAttribute('aria-checked', window.__mfKaAudio.get() ? 'true' : 'false');
+                }
+            } catch (e) { }
             if (!replHooked) replTryHook();   /* v3.14.0：晚到的 fork 再试一次 */
             renderRepl();
             if (orbHomeState.tab === 'orb') renderOrbHome();
@@ -15048,10 +15082,15 @@ try {
    配置存 localStorage。做成第三个独立 IIFE 并进本插件，不碰上面两个模块。
 
    四重保活（只在 AI 生成期间跑，结束立刻全关）：
-     1. 静音 WAV 循环 (volume 0.001) —— 移动端 WebView 只要页面在播音频，
-        系统就不会冻结/挂起它，后台能继续收 AI 流。这是最关键的一招。
+     1. 静音音频图 (v3.21.0 改 Web Audio 零增益振荡器) —— 移动端 WebView
+        只要页面在驱动音频渲染，系统就不会冻结/挂起它，后台能继续收 AI 流。
+        ★ 为什么不用 <audio> 循环静音 WAV：Android 会把 <audio> 当成媒体会话，
+          建 MediaSession + 请求音频焦点 → 通知栏出现"正在播放"，且切到别的
+          音乐 App 时系统会 duck（把对方音量压小），生成结束才恢复 —— 主人
+          2026-12-09 反馈的正是这个。Web Audio 的 Oscillator→Gain(0)→destination
+          只激活音频渲染管线，不建会话、不请求焦点，所以不影响别的应用。
      2. Web Locks 长持锁 —— 阻止页面被回收。
-     3. Worker 心跳 (800ms) —— 检测音频被暂停就立刻重播。
+     3. Worker 心跳 (800ms) —— 检测音频图停了就 resume 重驱。
      4. BroadcastChannel (1.5s) —— 维持活跃。
    事件：GENERATION_STARTED(非 dry-run) → 启动；
         GENERATION_STOPPED / GENERATION_ENDED → 停止 + 提示音。
@@ -15075,47 +15114,58 @@ try {
     }
     var cfg = loadCfg();
 
+    /* ★ v3.21.0：给关于页开关用的跨闭包通道（GenKA 的 cfg 是本 IIFE 私有的）。
+       get() 返回当前 audio 开/关；toggle() 改 localStorage + 内存 cfg，
+       正在生成时立刻生效（下一次 audioOn 或立即 stop/start）。 */
+    window.__mfKaAudio = {
+        get: function () { return !!cfg.audio; },
+        set: function (v) {
+            cfg.audio = !!v;
+            try {
+                var o = {};
+                try { o = JSON.parse(localStorage.getItem(CFG_KEY) || '{}') || {}; } catch (e) {}
+                o.audio = !!v;
+                localStorage.setItem(CFG_KEY, JSON.stringify(o));
+            } catch (e) {}
+            if (on) { audioOff(); audioOn(); }   /* 生成中切换，立即重建/撤掉音频图 */
+            return !!cfg.audio;
+        }
+    };
+
     var on = false;
-    var h = { lockAc: null, wk: null, wkUrl: null, bc: null, bcTm: null, aEl: null };
-    var silentUrl = null;
+    var h = { lockAc: null, wk: null, wkUrl: null, bc: null, bcTm: null, ac: null, osc: null, gain: null };
 
-    // ---- 静音 WAV（本地生成，全零采样）----
-    function makeSilentWav() {
-        var sr = 8000, n = sr, len = 44 + n * 2;
-        var b = new ArrayBuffer(len), dv = new DataView(b);
-        function ws(o, s) { for (var i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); }
-        ws(0, 'RIFF'); dv.setUint32(4, len - 8, true); ws(8, 'WAVE');
-        ws(12, 'fmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true);
-        dv.setUint16(22, 1, true); dv.setUint32(24, sr, true); dv.setUint32(28, sr * 2, true);
-        dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
-        ws(36, 'data'); dv.setUint32(40, n * 2, true);
-        return URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
-    }
-
+    /* ★ v3.21.0：静音保活从 <audio> 循环 WAV 换成 Web Audio 零增益振荡器。
+       Oscillator → Gain(0) → destination：持续驱动音频渲染管线（保活原理不变），
+       但不建 MediaSession、不请求音频焦点 → 通知栏不再出现、不再 duck 别的音乐。
+       老 WebView 兼容：OscillatorNode/GainNode 是 Web Audio 最基础的节点，
+       提示音 notify() 早已在用 AudioContext，说明内核支持，无新 API 依赖。 */
     function audioOn() {
         audioOff();
         if (!cfg.audio) return;
         try {
-            if (!silentUrl) silentUrl = makeSilentWav();
-            h.aEl = new Audio(silentUrl);
-            h.aEl.loop = true;
-            try { h.aEl.volume = 0.001; } catch (e) {}
-            h.aEl.addEventListener('ended', function () { if (on && h.aEl) h.aEl.play().catch(function () {}); });
-            h.aEl.addEventListener('pause', function () { if (on) setTimeout(function () { if (h.aEl) h.aEl.play().catch(function () {}); }, 500); });
-            h.aEl.setAttribute('playsinline', '');
-            h.aEl.setAttribute('webkit-playsinline', '');
-            var p = h.aEl.play();
-            if (p && p.catch) p.catch(function (e) { console.warn(LOG, 'audio play', e); });
-            console.info(LOG, 'audio on');
+            var AC = (window.parent && window.parent.AudioContext) || window.AudioContext
+                || (window.parent && window.parent.webkitAudioContext) || window.webkitAudioContext;
+            if (!AC) return;
+            var c = new AC();
+            var o = c.createOscillator();
+            var g = c.createGain();
+            o.type = 'sine';
+            o.frequency.value = 220;
+            g.gain.value = 0;              /* 零增益：不产生任何可闻声 */
+            o.connect(g); g.connect(c.destination);
+            o.start();
+            h.ac = c; h.osc = o; h.gain = g;
+            if (c.state === 'suspended' && c.resume) c.resume().catch(function () {});
+            console.info(LOG, 'audio on (webaudio silent)');
         } catch (e) { console.warn(LOG, 'audio err', e); }
     }
     function audioOff() {
-        if (h.aEl) {
-            try { h.aEl.pause(); } catch (e) {}
-            try { h.aEl.removeAttribute('src'); } catch (e) {}
-            try { h.aEl.load(); } catch (e) {}
-            h.aEl = null;
-        }
+        try { if (h.osc) h.osc.stop(); } catch (e) {}
+        try { if (h.osc) h.osc.disconnect(); } catch (e) {}
+        try { if (h.gain) h.gain.disconnect(); } catch (e) {}
+        try { if (h.ac && h.ac.close) h.ac.close(); } catch (e) {}
+        h.ac = null; h.osc = null; h.gain = null;
     }
 
     function lockOn() {
@@ -15137,8 +15187,10 @@ try {
             h.wkUrl = URL.createObjectURL(new Blob([s], { type: 'text/javascript' }));
             h.wk = new Worker(h.wkUrl);
             h.wk.onmessage = function () {
-                if (on && h.aEl && h.aEl.paused) {
-                    try { var p = h.aEl.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {}
+                /* ★ v3.21.0：<audio> 换成 Web Audio 图后，这里改成检测
+                   AudioContext 被系统挂起（suspended）就 resume 重驱。 */
+                if (on && h.ac && h.ac.state === 'suspended') {
+                    try { var p = h.ac.resume(); if (p && p.catch) p.catch(function () {}); } catch (e) {}
                 }
             };
         } catch (e) {}
@@ -18044,8 +18096,10 @@ try {
             if (!hasBtn || !genAt) emptyAt = 0;
             else if (!emptyAt) emptyAt = Date.now();
             else if (Date.now() - emptyAt > 2500 && !tipEl) {
-                showTip('生成好像卡住了',
-                    '停止键和发送键都不见了，酒馆那个「正在生成」的开关没归零。', { ms: 15000 });
+                /* ★ v3.21.0：自动弹窗彻底关掉（主人 2026-12-09 要求）。
+                   检测照跑，但不再主动弹深色条 —— 改由主人自己在关于页点
+                   「强制复位生成状态」手动触发，避免自动判断的不确定性。 */
+                console.info('[mf-genrescue] 疑似卡住（双空），未弹窗，等待手动复位');
             }
         } else {
             emptyAt = 0;
@@ -18059,8 +18113,8 @@ try {
             var started = genAt > clickAt;
             clickAt = 0;
             if (same && !started && !tipEl && vis($('send_but'))) {
-                showTip('这条没发出去',
-                    '发送键点了没反应，生成状态可能没解除。复位一下试试。', { ms: 15000 });
+                /* ★ v3.21.0：同上，自动弹窗关掉，只静默记录 */
+                console.info('[mf-genrescue] 疑似卡住（发送无反应），未弹窗，等待手动复位');
             }
         }
     }, 1000);
